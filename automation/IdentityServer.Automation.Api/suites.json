@@ -1,0 +1,118 @@
+{
+  "project": "IdentityServer.Automation.Api",
+  "namespaceRoot": "IdentityServer.Automation.Api.Deployed",
+  "common": {
+    "required": ["IDS_BASE_URL", "ADMIN_BASE_URL", "AUTOMATION_TARGET_TIER"],
+    "optional": ["AUTOMATION_FORBIDDEN_TIERS", "IDS_ENV_NAME"]
+  },
+  "browserOptional": ["IDS_EXTERNAL_PROVIDER_DISPLAY_NAME", "AUTOMATION_CAPTURE_TRACES"],
+  "suites": [
+    {
+      "name": "Anonymous",
+      "namespace": "IdentityServer.Automation.Api.Deployed.Anonymous",
+      "requiresBrowser": false,
+      "mutating": false,
+      "mergeEligible": true,
+      "required": [],
+      "secrets": [],
+      "optional": [],
+      "classScoped": ["AUTOMATION_DATA_PREFIX"]
+    },
+    {
+      "name": "M2M",
+      "namespace": "IdentityServer.Automation.Api.Deployed.M2M",
+      "requiresBrowser": false,
+      "mutating": false,
+      "mergeEligible": true,
+      "required": ["IDS_M2M_CLIENT_ID", "IDS_LIMITED_CLIENT_ID"],
+      "secrets": ["IDS_M2M_CLIENT_SECRET", "IDS_LIMITED_CLIENT_SECRET"],
+      "optional": [],
+      "classScoped": []
+    },
+    {
+      "name": "TokenExchange",
+      "namespace": "IdentityServer.Automation.Api.Deployed.TokenExchange",
+      "requiresBrowser": true,
+      "mutating": false,
+      "mergeEligible": true,
+      "required": [
+        "IDS_TX_CLIENT_ID",
+        "IDS_TX_SUBJECT_CLIENT_ID",
+        "IDS_TX_SUBJECT_SCOPE",
+        "IDS_TX_SUBJECT_REDIRECT_URI",
+        "ADMIN_OIDC_REDIRECT_URI",
+        "ENTRA_TENANT_ID",
+        "ENTRA_SUBJECT_CLIENT_ID",
+        "ENTRA_SUBJECT_SCOPE",
+        "IDS_M2M_CLIENT_ID"
+      ],
+      "secrets": [
+        "IDS_TX_CLIENT_SECRET",
+        "ENTRA_SUBJECT_CLIENT_SECRET",
+        "ADMIN_READER_USERNAME",
+        "ADMIN_READER_PASSWORD",
+        "IDS_M2M_CLIENT_SECRET"
+      ],
+      "optional": [],
+      "classScoped": []
+    },
+    {
+      "name": "Introspection",
+      "namespace": "IdentityServer.Automation.Api.Deployed.Introspection",
+      "requiresBrowser": false,
+      "mutating": false,
+      "mergeEligible": true,
+      "required": ["IDS_INTROSPECTION_API_NAME", "IDS_REFERENCE_CLIENT_ID", "IDS_M2M_CLIENT_ID"],
+      "secrets": ["IDS_INTROSPECTION_API_SECRET", "IDS_REFERENCE_CLIENT_SECRET", "IDS_M2M_CLIENT_SECRET"],
+      "optional": [],
+      "classScoped": []
+    },
+    {
+      "name": "UserToken",
+      "namespace": "IdentityServer.Automation.Api.Deployed.UserToken",
+      "requiresBrowser": true,
+      "mutating": false,
+      "mergeEligible": true,
+      "required": ["ADMIN_OIDC_REDIRECT_URI", "IDS_LOOPBACK_CLIENT_ID", "IDS_LOOPBACK_REDIRECT_URI"],
+      "secrets": ["ADMIN_READER_USERNAME", "ADMIN_READER_PASSWORD"],
+      "optional": [],
+      "classScoped": []
+    },
+    {
+      "name": "AdminRead",
+      "namespace": "IdentityServer.Automation.Api.Deployed.AdminRead",
+      "requiresBrowser": true,
+      "mutating": false,
+      "mergeEligible": true,
+      "required": ["ADMIN_OIDC_REDIRECT_URI", "IDS_M2M_CLIENT_ID"],
+      "secrets": ["ADMIN_READER_USERNAME", "ADMIN_READER_PASSWORD", "IDS_M2M_CLIENT_SECRET"],
+      "optional": [],
+      "classScoped": []
+    },
+    {
+      "name": "AdminWrite",
+      "namespace": "IdentityServer.Automation.Api.Deployed.AdminWrite",
+      "requiresBrowser": true,
+      "mutating": true,
+      "mergeEligible": false,
+      "required": [
+        "ADMIN_OIDC_REDIRECT_URI",
+        "TEST_SYSTEM_PERMISSION_ENV_ID",
+        "AUTOMATION_DATA_PREFIX",
+        "AUTOMATION_ALLOW_MUTATION",
+        "IDS_M2M_CLIENT_ID"
+      ],
+      "secrets": [
+        "ADMIN_READER_USERNAME",
+        "ADMIN_READER_PASSWORD",
+        "ADMIN_WRITER_USERNAME",
+        "ADMIN_WRITER_PASSWORD",
+        "ADMIN_ADMIN_USERNAME",
+        "ADMIN_ADMIN_PASSWORD",
+        "IDS_M2M_CLIENT_SECRET"
+      ],
+      "optional": ["AUTOMATION_ALLOW_SWEEP"],
+      "classScoped": ["CONFIG_PROPAGATION_MAX_SECONDS", "ADMIN_SECRET_MAX_VALIDITY_YEARS"]
+    }
+  ]
+}

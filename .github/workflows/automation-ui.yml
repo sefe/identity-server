@@ -1,0 +1,482 @@
+name: automation-ui
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_environment:
+        description: GitHub Environment that holds the non-production automation inputs
+        type: choice
+        required: true
+        default: automation-nonprod
+        options:
+          - automation-nonprod
+      suite:
+        description: Suite to run; all-read-only runs every merge-eligible suite in suites.json
+        type: choice
+        required: true
+        default: Anonymous
+        options:
+          - Anonymous
+          - Journey
+          - all-read-only
+      allow_mutation:
+        description: Allow suites that write to the shared non-production tier (Journey)
+        type: boolean
+        required: false
+        default: false
+      upload_traces:
+        description: Capture Playwright traces of failed browser tests and upload them from private repositories only (3-day retention)
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: automation-ui-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+
+jobs:
+  environment-free:
+    name: environment-free
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: automation/IdentityServer.Automation.Ui
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore (locked mode)
+        id: restore
+        shell: bash
+        run: dotnet restore --locked-mode
+
+      - name: Build
+        shell: bash
+        run: dotnet build --no-restore -c Release
+
+      - name: Environment-free tests (csproj default filter TestCategory!=Deployed)
+        shell: bash
+        run: dotnet test --no-build -c Release --logger 'trx;LogFileName=IdentityServer.Automation.Ui-environment-free.trx' --results-directory TestResults
+
+      - name: Shared parity with IdentityServer.Automation.Api
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: git diff --no-index --exit-code Shared ../IdentityServer.Automation.Api/Shared
+
+      - name: TLS-bypass scan (*.cs)
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $patterns = @(
+            'DangerousAcceptAnyServerCertificateValidator',
+            'ServerCertificateCustomValidationCallback',
+            'IgnoreHTTPSErrors[ ]*=[ ]*true',
+            'NODE_TLS_REJECT_UNAUTHORIZED'
+          )
+          $root = (Get-Location).Path
+          $separator = [IO.Path]::DirectorySeparatorChar
+          $hits = [System.Collections.Generic.List[string]]::new()
+          foreach ($file in (Get-ChildItem -Path $root -Recurse -File -Filter '*.cs')) {
+            $relative = [IO.Path]::GetRelativePath($root, $file.FullName)
+            $segments = $relative.Split($separator)
+            if ($segments -contains 'bin' -or $segments -contains 'obj') { continue }
+            $lineNumber = 0
+            foreach ($line in [IO.File]::ReadLines($file.FullName)) {
+              $lineNumber++
+              $trimmed = $line.Trim()
+              if ($trimmed.StartsWith('//') -or $trimmed.StartsWith('/*') -or $trimmed.StartsWith('*')) { continue }
+              foreach ($pattern in $patterns) {
+                if ($line -match $pattern) {
+                  $hits.Add($relative + ':' + $lineNumber)
+                  break
+                }
+              }
+            }
+          }
+          if ($hits.Count -gt 0) {
+            foreach ($hit in $hits) { Write-Output ('::error::TLS validation bypass at ' + $hit) }
+            exit 1
+          }
+          Write-Output 'No TLS validation bypass found in *.cs (comment lines are excluded, as in API-SUP-008).'
+
+      - name: Vulnerability gate (fails on High or Critical)
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path TestResults | Out-Null
+          $output = dotnet list package --vulnerable --include-transitive --format json
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output '::error::dotnet list package --vulnerable failed.'
+            exit 1
+          }
+          $text = $output -join [Environment]::NewLine
+          Set-Content -Path TestResults/vulnerabilities.json -Value $text -Encoding utf8
+          $report = $text | ConvertFrom-Json
+          $blocking = [System.Collections.Generic.List[string]]::new()
+          $other = [System.Collections.Generic.List[string]]::new()
+          foreach ($project in @($report.projects)) {
+            if ($null -eq $project) { continue }
+            foreach ($framework in @($project.frameworks)) {
+              if ($null -eq $framework) { continue }
+              foreach ($package in (@($framework.topLevelPackages) + @($framework.transitivePackages))) {
+                if ($null -eq $package) { continue }
+                foreach ($vulnerability in @($package.vulnerabilities)) {
+                  if ($null -eq $vulnerability) { continue }
+                  $entry = '{0} {1} {2} {3}' -f $package.id, $package.resolvedVersion, $vulnerability.severity, $vulnerability.advisoryurl
+                  if (@('High', 'Critical') -contains [string]$vulnerability.severity) { $blocking.Add($entry) } else { $other.Add($entry) }
+                }
+              }
+            }
+          }
+          foreach ($problem in @($report.problems)) {
+            if ($null -ne $problem) { Write-Output ('::warning::' + [string]$problem.text) }
+          }
+          foreach ($entry in $other) { Write-Output ('::warning::Vulnerable package below High: ' + $entry) }
+          if ($blocking.Count -gt 0) {
+            foreach ($entry in $blocking) { Write-Output ('::error::Vulnerable package (High/Critical): ' + $entry) }
+            exit 1
+          }
+          Write-Output 'No High or Critical vulnerabilities reported.'
+
+      - name: Upload environment-free results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-environment-free
+          path: |
+            automation/IdentityServer.Automation.Ui/TestResults/
+            !automation/IdentityServer.Automation.Ui/TestResults/**/*.dmp
+          retention-days: 14
+          if-no-files-found: warn
+
+  deployed:
+    name: deployed
+    needs: environment-free
+    if: ${{ github.ref == 'refs/heads/main' && github.repository == 'sefe/identity-server' && github.event_name == 'workflow_dispatch' }}
+    environment: ${{ inputs.target_environment }}
+    runs-on: ${{ vars.AUTOMATION_RUNNER_LABEL || 'ubuntu-latest' }}
+    timeout-minutes: 90
+    concurrency:
+      group: ${{ inputs.allow_mutation && 'automation-nonprod-mutation' || format('automation-ui-deployed-{0}', github.ref) }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: automation/IdentityServer.Automation.Ui
+    steps:
+      - name: Ref guard
+        working-directory: ${{ github.workspace }}
+        shell: pwsh
+        env:
+          REF: ${{ github.ref }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if ($env:REF -cne 'refs/heads/main' -or $env:REPOSITORY -cne 'sefe/identity-server' -or $env:EVENT -cne 'workflow_dispatch') {
+            Write-Output '::error::Deployed suites run only for workflow_dispatch on refs/heads/main of sefe/identity-server.'
+            exit 1
+          }
+          Write-Output 'Ref guard passed.'
+
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Select suites
+        id: select
+        shell: pwsh
+        env:
+          SUITE: ${{ inputs.suite }}
+          ALLOW_MUTATION: ${{ inputs.allow_mutation }}
+        run: |
+          $manifest = Get-Content -Raw -Path suites.json | ConvertFrom-Json
+          $suites = @($manifest.suites)
+          if ($env:SUITE -ceq 'all-read-only') {
+            $selected = @($suites | Where-Object { $_.mergeEligible -eq $true -and $_.mutating -ne $true })
+          } else {
+            $selected = @($suites | Where-Object { $_.name -ceq $env:SUITE })
+            if ($selected.Count -ne 1) {
+              Write-Output '::error::The requested suite is not declared in suites.json.'
+              exit 1
+            }
+          }
+          if ($selected.Count -eq 0) {
+            Write-Output '::error::No suite was selected.'
+            exit 1
+          }
+          foreach ($suite in $selected) {
+            if ($suite.mutating -eq $true -and $env:ALLOW_MUTATION -cne 'true') {
+              Write-Output ('::error::Suite ' + $suite.name + ' writes to the shared tier and needs allow_mutation=true.')
+              exit 1
+            }
+          }
+          $names = [string[]]@($selected | ForEach-Object { $_.name })
+          $suitesJson = ConvertTo-Json -InputObject $names -Compress
+          $browser = 'false'
+          if (@($selected | Where-Object { $_.requiresBrowser -eq $true }).Count -gt 0) { $browser = 'true' }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value ('suites=' + $suitesJson) -Encoding utf8
+          Add-Content -Path $env:GITHUB_OUTPUT -Value ('browser=' + $browser) -Encoding utf8
+          Write-Output ('Selected suites: ' + $suitesJson + '; browser: ' + $browser)
+
+      - name: Prerequisite preflight (presence only)
+        id: preflight
+        shell: pwsh
+        env:
+          SUITES: ${{ steps.select.outputs.suites }}
+          PRESENT_IDS_BASE_URL: ${{ vars.IDS_BASE_URL != '' }}
+          PRESENT_ADMIN_BASE_URL: ${{ vars.ADMIN_BASE_URL != '' }}
+          PRESENT_AUTOMATION_TARGET_TIER: ${{ vars.AUTOMATION_TARGET_TIER != '' }}
+          PRESENT_AUTOMATION_FORBIDDEN_TIERS: ${{ vars.AUTOMATION_FORBIDDEN_TIERS != '' }}
+          PRESENT_IDS_ENV_NAME: ${{ vars.IDS_ENV_NAME != '' }}
+          PRESENT_IDS_EXTERNAL_PROVIDER_DISPLAY_NAME: ${{ vars.IDS_EXTERNAL_PROVIDER_DISPLAY_NAME != '' }}
+          PRESENT_AUTOMATION_CAPTURE_TRACES: ${{ inputs.upload_traces }}
+          PRESENT_AUTOMATION_ALLOW_MUTATION: ${{ inputs.allow_mutation }}
+          PRESENT_ADMIN_OIDC_REDIRECT_URI: ${{ vars.ADMIN_OIDC_REDIRECT_URI != '' }}
+          PRESENT_TEST_SYSTEM_PERMISSION_ENV_ID: ${{ vars.TEST_SYSTEM_PERMISSION_ENV_ID != '' }}
+          PRESENT_TEST_SYSTEM_PERMISSION_ENV_DISPLAY_NAME: ${{ vars.TEST_SYSTEM_PERMISSION_ENV_DISPLAY_NAME != '' }}
+          PRESENT_AUTOMATION_DATA_PREFIX: ${{ vars.AUTOMATION_DATA_PREFIX != '' }}
+          PRESENT_UI_SEED_EXPIRED_SECRET_APP_ID: ${{ vars.UI_SEED_EXPIRED_SECRET_APP_ID != '' }}
+          PRESENT_UI_SEED_EXPIRING_SECRET_APP_ID: ${{ vars.UI_SEED_EXPIRING_SECRET_APP_ID != '' }}
+          PRESENT_UI_SEED_NOEXPIRY_SECRET_APP_ID: ${{ vars.UI_SEED_NOEXPIRY_SECRET_APP_ID != '' }}
+          PRESENT_UI_READONLY_APPLICATION_ID: ${{ vars.UI_READONLY_APPLICATION_ID != '' }}
+          PRESENT_TEST_ROLE_MAPPING_GROUP_ID: ${{ vars.TEST_ROLE_MAPPING_GROUP_ID != '' }}
+          PRESENT_TEST_SP_ENVIRONMENT_NAME: ${{ vars.TEST_SP_ENVIRONMENT_NAME != '' }}
+          PRESENT_TEST_ROLE_ASSIGNEE_DISPLAY_NAME: ${{ vars.TEST_ROLE_ASSIGNEE_DISPLAY_NAME != '' }}
+          PRESENT_ADMIN_SECRET_MAX_VALIDITY_YEARS: ${{ vars.ADMIN_SECRET_MAX_VALIDITY_YEARS != '' }}
+          PRESENT_ADMIN_READER_USERNAME: ${{ secrets.ADMIN_READER_USERNAME != '' }}
+          PRESENT_ADMIN_READER_PASSWORD: ${{ secrets.ADMIN_READER_PASSWORD != '' }}
+          PRESENT_ADMIN_WRITER_USERNAME: ${{ secrets.ADMIN_WRITER_USERNAME != '' }}
+          PRESENT_ADMIN_WRITER_PASSWORD: ${{ secrets.ADMIN_WRITER_PASSWORD != '' }}
+          PRESENT_ADMIN_ADMIN_USERNAME: ${{ secrets.ADMIN_ADMIN_USERNAME != '' }}
+          PRESENT_ADMIN_ADMIN_PASSWORD: ${{ secrets.ADMIN_ADMIN_PASSWORD != '' }}
+        run: |
+          New-Item -ItemType Directory -Force -Path TestResults | Out-Null
+          $manifest = Get-Content -Raw -Path suites.json | ConvertFrom-Json
+          $selected = @($env:SUITES | ConvertFrom-Json)
+          $missing = [System.Collections.Generic.List[string]]::new()
+          $symbols = [System.Collections.Generic.List[object]]::new()
+          foreach ($name in $selected) {
+            $suite = @($manifest.suites | Where-Object { $_.name -ceq $name })[0]
+            $browserOptional = @()
+            if ($suite.requiresBrowser -eq $true) { $browserOptional = @($manifest.browserOptional) }
+            $groups = [ordered]@{
+              required = @($manifest.common.required) + @($suite.required) + @($suite.secrets)
+              optional = @($manifest.common.optional) + @($suite.optional)
+              classScoped = @($suite.classScoped)
+              browserOptional = $browserOptional
+            }
+            foreach ($kind in @($groups.Keys)) {
+              foreach ($symbol in $groups[$kind]) {
+                if ([string]::IsNullOrEmpty($symbol)) { continue }
+                $flag = [Environment]::GetEnvironmentVariable('PRESENT_' + $symbol)
+                $state = 'missing'
+                if ($null -eq $flag) { $state = 'unmapped' } elseif ($flag -ceq 'true') { $state = 'present' }
+                $symbols.Add([ordered]@{ suite = $name; kind = $kind; symbol = $symbol; state = $state })
+                if ($state -eq 'unmapped') {
+                  $missing.Add('PREREQ_UNMAPPED ' + $symbol + ' (suite ' + $name + '): suites.json declares it but this workflow has no PRESENT_ mapping.')
+                } elseif ($state -eq 'missing' -and $kind -eq 'required') {
+                  $missing.Add('PREREQ_MISSING ' + $symbol + ' (suite ' + $name + ')')
+                } elseif ($state -eq 'missing' -and $kind -eq 'classScoped') {
+                  Write-Output ('::warning::Class-scoped input ' + $symbol + ' is not set; classes that need it fail in their own OneTimeSetUp (suite ' + $name + ').')
+                } elseif ($state -eq 'missing') {
+                  Write-Output ('::notice::Optional input ' + $symbol + ' is not set (suite ' + $name + ').')
+                }
+              }
+            }
+          }
+          $report = [ordered]@{ project = 'IdentityServer.Automation.Ui'; suites = $selected; symbols = $symbols; failures = @($missing) }
+          ConvertTo-Json -InputObject $report -Depth 5 | Set-Content -Path TestResults/prerequisites.json -Encoding utf8
+          if ($missing.Count -gt 0) {
+            foreach ($failure in $missing) { Write-Output ('::error::' + $failure) }
+            exit 1
+          }
+          Write-Output 'All required prerequisites are present (presence only; no values were read).'
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore (locked mode)
+        shell: bash
+        run: dotnet restore --locked-mode
+
+      - name: Build
+        id: build
+        shell: bash
+        run: dotnet build --no-restore -c Release
+
+      - name: Check PLAYWRIGHT_DOWNLOAD_HOST is https
+        id: playwright_host
+        shell: pwsh
+        run: |
+          $downloadHost = $env:PLAYWRIGHT_DOWNLOAD_HOST
+          if ([string]::IsNullOrEmpty($downloadHost)) {
+            Write-Output 'PLAYWRIGHT_DOWNLOAD_HOST is not set; the Playwright default https download host is used.'
+            exit 0
+          }
+          $uri = $null
+          if (-not [Uri]::TryCreate($downloadHost, [UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -cne 'https') {
+            Write-Output '::error::PLAYWRIGHT_DOWNLOAD_HOST must be an absolute https URL.'
+            exit 1
+          }
+          Write-Output 'PLAYWRIGHT_DOWNLOAD_HOST uses https.'
+
+      - name: Install Chromium
+        id: playwright
+        shell: pwsh
+        run: |
+          $script = Join-Path (Get-Location).Path 'bin/Release/net10.0/playwright.ps1'
+          if (-not (Test-Path -LiteralPath $script)) {
+            Write-Output '::error::playwright.ps1 was not found in bin/Release/net10.0.'
+            exit 1
+          }
+          & $script install --with-deps chromium
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output '::error::Playwright Chromium install failed.'
+            exit 1
+          }
+
+      - name: Suite Anonymous
+        id: suite_anonymous
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' && steps.build.outcome == 'success' && steps.playwright.outcome == 'success' && contains(fromJSON(steps.select.outputs.suites), 'Anonymous') }}
+        timeout-minutes: 15
+        shell: bash
+        env:
+          IDS_BASE_URL: ${{ vars.IDS_BASE_URL }}
+          ADMIN_BASE_URL: ${{ vars.ADMIN_BASE_URL }}
+          AUTOMATION_TARGET_TIER: ${{ vars.AUTOMATION_TARGET_TIER }}
+          AUTOMATION_FORBIDDEN_TIERS: ${{ vars.AUTOMATION_FORBIDDEN_TIERS }}
+          IDS_ENV_NAME: ${{ vars.IDS_ENV_NAME }}
+          IDS_EXTERNAL_PROVIDER_DISPLAY_NAME: ${{ vars.IDS_EXTERNAL_PROVIDER_DISPLAY_NAME }}
+          AUTOMATION_CAPTURE_TRACES: ${{ inputs.upload_traces }}
+          ADMIN_OIDC_REDIRECT_URI: ${{ vars.ADMIN_OIDC_REDIRECT_URI }}
+        run: dotnet test --no-build -c Release --filter 'TestCategory=Deployed&TestCategory=Anonymous' --blame-hang-timeout 10m --blame-hang-dump-type none --logger 'trx;LogFileName=IdentityServer.Automation.Ui-Anonymous.trx' --results-directory TestResults
+
+      - name: Suite Journey
+        id: suite_journey
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' && steps.build.outcome == 'success' && steps.playwright.outcome == 'success' && contains(fromJSON(steps.select.outputs.suites), 'Journey') }}
+        timeout-minutes: 60
+        shell: bash
+        env:
+          IDS_BASE_URL: ${{ vars.IDS_BASE_URL }}
+          ADMIN_BASE_URL: ${{ vars.ADMIN_BASE_URL }}
+          AUTOMATION_TARGET_TIER: ${{ vars.AUTOMATION_TARGET_TIER }}
+          AUTOMATION_FORBIDDEN_TIERS: ${{ vars.AUTOMATION_FORBIDDEN_TIERS }}
+          IDS_ENV_NAME: ${{ vars.IDS_ENV_NAME }}
+          IDS_EXTERNAL_PROVIDER_DISPLAY_NAME: ${{ vars.IDS_EXTERNAL_PROVIDER_DISPLAY_NAME }}
+          AUTOMATION_CAPTURE_TRACES: ${{ inputs.upload_traces }}
+          TEST_SYSTEM_PERMISSION_ENV_ID: ${{ vars.TEST_SYSTEM_PERMISSION_ENV_ID }}
+          TEST_SYSTEM_PERMISSION_ENV_DISPLAY_NAME: ${{ vars.TEST_SYSTEM_PERMISSION_ENV_DISPLAY_NAME }}
+          AUTOMATION_DATA_PREFIX: ${{ vars.AUTOMATION_DATA_PREFIX }}
+          AUTOMATION_ALLOW_MUTATION: ${{ inputs.allow_mutation }}
+          ADMIN_OIDC_REDIRECT_URI: ${{ vars.ADMIN_OIDC_REDIRECT_URI }}
+          UI_SEED_EXPIRED_SECRET_APP_ID: ${{ vars.UI_SEED_EXPIRED_SECRET_APP_ID }}
+          UI_SEED_EXPIRING_SECRET_APP_ID: ${{ vars.UI_SEED_EXPIRING_SECRET_APP_ID }}
+          UI_SEED_NOEXPIRY_SECRET_APP_ID: ${{ vars.UI_SEED_NOEXPIRY_SECRET_APP_ID }}
+          UI_READONLY_APPLICATION_ID: ${{ vars.UI_READONLY_APPLICATION_ID }}
+          TEST_ROLE_MAPPING_GROUP_ID: ${{ vars.TEST_ROLE_MAPPING_GROUP_ID }}
+          TEST_SP_ENVIRONMENT_NAME: ${{ vars.TEST_SP_ENVIRONMENT_NAME }}
+          TEST_ROLE_ASSIGNEE_DISPLAY_NAME: ${{ vars.TEST_ROLE_ASSIGNEE_DISPLAY_NAME }}
+          ADMIN_SECRET_MAX_VALIDITY_YEARS: ${{ vars.ADMIN_SECRET_MAX_VALIDITY_YEARS }}
+          ADMIN_READER_USERNAME: ${{ secrets.ADMIN_READER_USERNAME }}
+          ADMIN_READER_PASSWORD: ${{ secrets.ADMIN_READER_PASSWORD }}
+          ADMIN_WRITER_USERNAME: ${{ secrets.ADMIN_WRITER_USERNAME }}
+          ADMIN_WRITER_PASSWORD: ${{ secrets.ADMIN_WRITER_PASSWORD }}
+          ADMIN_ADMIN_USERNAME: ${{ secrets.ADMIN_ADMIN_USERNAME }}
+          ADMIN_ADMIN_PASSWORD: ${{ secrets.ADMIN_ADMIN_PASSWORD }}
+        run: dotnet test --no-build -c Release --filter 'TestCategory=Deployed&TestCategory=Journey' --blame-hang-timeout 10m --blame-hang-dump-type none --logger 'trx;LogFileName=IdentityServer.Automation.Ui-Journey.trx' --results-directory TestResults
+
+      - name: Summarize suite results
+        if: ${{ always() }}
+        shell: pwsh
+        env:
+          SUITES: ${{ steps.select.outputs.suites }}
+        run: |
+          New-Item -ItemType Directory -Force -Path TestResults | Out-Null
+          $selected = @()
+          if (-not [string]::IsNullOrWhiteSpace($env:SUITES)) { $selected = @($env:SUITES | ConvertFrom-Json) }
+          $looseSequence = @(Get-ChildItem -Path TestResults -Recurse -File -Filter 'Sequence_*.xml' -ErrorAction SilentlyContinue).Count -gt 0
+          $results = [System.Collections.Generic.List[object]]::new()
+          foreach ($name in $selected) {
+            $trxPath = 'TestResults/IdentityServer.Automation.Ui-' + $name + '.trx'
+            $entry = [ordered]@{ suite = $name; trx = $trxPath; trxFound = $false; outcome = 'not-run'; total = 0; executed = 0; passed = 0; failed = 0; notExecuted = 0; hang = $false }
+            if (Test-Path -LiteralPath $trxPath) {
+              $entry.trxFound = $true
+              $raw = Get-Content -Raw -LiteralPath $trxPath
+              try {
+                $trx = [xml]$raw
+                $summary = $trx.TestRun.ResultSummary
+                $counters = $summary.Counters
+                $entry.outcome = [string]$summary.outcome
+                $entry.total = [int]$counters.total
+                $entry.executed = [int]$counters.executed
+                $entry.passed = [int]$counters.passed
+                $entry.failed = [int]$counters.failed
+                $entry.notExecuted = [int]$counters.notExecuted
+              } catch {
+                $entry.outcome = 'unreadable'
+              }
+              $entry.hang = [bool]($raw -match 'Sequence_[^<>"]*[.]xml')
+            } else {
+              $entry.hang = $looseSequence
+            }
+            $results.Add($entry)
+          }
+          $report = [ordered]@{ project = 'IdentityServer.Automation.Ui'; suites = $results }
+          ConvertTo-Json -InputObject $report -Depth 5 | Set-Content -Path TestResults/summary.json -Encoding utf8
+          $lines = [System.Collections.Generic.List[string]]::new()
+          $lines.Add('## IdentityServer.Automation.Ui deployed suites')
+          $lines.Add('')
+          $lines.Add('| Suite | Outcome | Total | Passed | Failed | Not executed | Hang |')
+          $lines.Add('| --- | --- | --- | --- | --- | --- | --- |')
+          foreach ($result in $results) {
+            $lines.Add(('| {0} | {1} | {2} | {3} | {4} | {5} | {6} |' -f $result.suite, $result.outcome, $result.total, $result.passed, $result.failed, $result.notExecuted, $result.hang))
+            if ($result.hang) { Write-Output ('::warning::Suite ' + $result.suite + ' hit the 10m blame hang timeout; the test host was stopped without a dump.') }
+          }
+          if ($results.Count -eq 0) { $lines.Add('No suite was selected or run.') }
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $lines -Encoding utf8
+
+      - name: Upload deployed results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-deployed
+          path: |
+            automation/IdentityServer.Automation.Ui/TestResults/
+            !automation/IdentityServer.Automation.Ui/TestResults/**/trace.zip
+            !automation/IdentityServer.Automation.Ui/TestResults/**/*.dmp
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Upload traces (private repositories only)
+        if: ${{ always() && inputs.upload_traces && github.event.repository.private }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-traces
+          path: automation/IdentityServer.Automation.Ui/TestResults/**/trace.zip
+          retention-days: 3
+          if-no-files-found: ignore
+
+      - name: Traces withheld from a public repository
+        if: ${{ always() && inputs.upload_traces && !github.event.repository.private }}
+        working-directory: ${{ github.workspace }}
+        shell: bash
+        run: echo '::warning::upload_traces was set, but traces hold session tokens and are uploaded only from private repositories.'

@@ -1,0 +1,12 @@
+<Project>
+  <!--
+    The repository root Directory.Packages.props enables central package management and pins product
+    package versions, including the commercial Telerik.UI.for.Blazor package. MSBuild imports only the
+    nearest Directory.Packages.props, so this file stops the root one from being discovered for this
+    automation project and keeps the Version attributes in IdentityServer.Automation.Api.csproj authoritative.
+  -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>false</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+</Project>

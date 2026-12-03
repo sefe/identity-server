@@ -1,0 +1,3 @@
+<Project>
+  <!-- Guard: presence of this file stops MSBuild from walking up to repository-level build props; automation is intentionally outside the product build. -->
+</Project>

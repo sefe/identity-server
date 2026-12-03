@@ -1,0 +1,370 @@
+{
+  "sourceRepository": "sefe/identity-server",
+  "sourceRevision": "9975c892cd112ad51f25d143fd5f3c5dcdebd02d",
+  "owner": "framework-implementation",
+  "updateRule": "implemented flags follow the materialised test inventory; executed and passing change only with CI trx evidence",
+  "measuredCoverage": "unavailable",
+  "journeys": [
+    {
+      "journeyId": "UI-J01",
+      "intent": "An anonymous Admin deep link is routed to the welcome page, and 'Log in' starts the OIDC authorization request to IdentityServer.",
+      "suite": "Anonymous",
+      "requirementIds": ["REQ-UI-001", "REQ-IDS-UI-001"],
+      "productSourcePaths": [
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/App.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/Misc/WelcomePage.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/Misc/Authentication.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Program.cs"
+      ],
+      "routes": ["ADMIN /applications", "ADMIN /", "ADMIN /authentication/login", "IDS /connect/authorize"],
+      "roles": ["anonymous"],
+      "stateInputs": ["IDS_BASE_URL", "ADMIN_BASE_URL", "ADMIN_OIDC_REDIRECT_URI", "AUTOMATION_TARGET_TIER"],
+      "findingIds": ["UI-FND-02"],
+      "automationFiles": ["automation/IdentityServer.Automation.Ui/Journeys/Anonymous/AdminAnonymousRedirectTests.cs"],
+      "assertions": [
+        "The URL becomes {ADMIN_BASE_URL}/ and the button 'Log in' is visible.",
+        "The 'Applications' nav link and the h3 'Applications' are absent, so no authenticated layout leaks.",
+        "An unknown route such as /does-not-exist-{runId8} shows 'Oops! The page you're looking for doesn't exist.'",
+        "The query has response_type=code, code_challenge_method=S256, a non-empty code_challenge, and redirect_uri equal to ADMIN_OIDC_REDIRECT_URI.",
+        "The page leaves the ADMIN_BASE_URL origin. No credentials are entered, and the code exchange stays Api-owned (REQ-OIDC-003)."
+      ],
+      "status": { "discovered": true, "implemented": true, "skipped": false, "executed": false }
+    },
+    {
+      "journeyId": "UI-J02",
+      "intent": "IdentityServer anonymous root, login page offering the Entra provider, and anonymous logout.",
+      "suite": "Anonymous",
+      "requirementIds": ["REQ-IDS-UI-001"],
+      "productSourcePaths": [
+        "src/IdentityServer/IdentityServer/Pages/Index.cshtml",
+        "src/IdentityServer/IdentityServer/Pages/Index.cshtml.cs",
+        "src/IdentityServer/IdentityServer/Pages/Account/Login/Index.cshtml",
+        "src/IdentityServer/IdentityServer/Pages/Account/Login/Index.cshtml.cs",
+        "src/IdentityServer/IdentityServer/Pages/Account/Login/ViewModel.cs",
+        "src/IdentityServer/IdentityServer/Pages/Account/Logout/Index.cshtml.cs",
+        "src/IdentityServer/IdentityServer/Pages/Account/Logout/LoggedOut.cshtml"
+      ],
+      "routes": ["IDS /", "IDS /Account/Login", "IDS /Account/Logout", "IDS /Account/Logout/LoggedOut"],
+      "roles": ["anonymous"],
+      "stateInputs": ["IDS_BASE_URL", "IDS_EXTERNAL_PROVIDER_DISPLAY_NAME", "AUTOMATION_TARGET_TIER"],
+      "findingIds": ["UI-FND-01"],
+      "automationFiles": ["automation/IdentityServer.Automation.Ui/Journeys/Anonymous/IdsAccountPagesTests.cs"],
+      "assertions": [
+        "Heading 'Login' and the text 'Choose how to login' are visible.",
+        "Heading 'External Account' and the link {IDS_EXTERNAL_PROVIDER_DISPLAY_NAME} are visible, and the link's href path is /ExternalLogin/Challenge with a scheme parameter.",
+        "The link is not followed, because the Entra UI belongs to UI-J03.",
+        "The URL path is /Account/Logout/LoggedOut, heading 'Logout' is visible and 'You are now logged out' is visible.",
+        "No 'Yes' prompt button appears, because an unauthenticated user skips the prompt."
+      ],
+      "notes": "Anonymous_root_redirects_to_account_login is excluded (REC-01). Its requirement assertion (IDS '/' redirects to /Account/Login) is not implemented; finding UI-FND-01 stays open for the requirement owner.",
+      "status": { "discovered": true, "implemented": true, "skipped": false, "executed": false }
+    },
+    {
+      "journeyId": "UI-J03",
+      "intent": "Each role signs in through IdentityServer and Entra, the deep link is restored, and the list grids render with toolbar, search and empty states.",
+      "suite": "Journey",
+      "requirementIds": ["REQ-UI-001", "REQ-IDS-UI-001"],
+      "productSourcePaths": [
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/Misc/WelcomePage.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/Misc/Home.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Layout/MainLayout.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Layout/NavMenu.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/ClientAppRegistration/ApplicationListPage.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/ClientAppRegistration/ClientList.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/ApiResource/ApiResourceListPage.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/SystemPermission/SystemPermissionListPage.razor"
+      ],
+      "routes": ["/", "/home", "/applications", "/apiresources", "/systempermissions"],
+      "roles": ["Reader", "Writer(User)", "Admin"],
+      "stateInputs": [
+        "ADMIN_READER_USERNAME",
+        "ADMIN_READER_PASSWORD",
+        "ADMIN_WRITER_USERNAME",
+        "ADMIN_WRITER_PASSWORD",
+        "ADMIN_ADMIN_USERNAME",
+        "ADMIN_ADMIN_PASSWORD",
+        "ADMIN_BASE_URL",
+        "IDS_BASE_URL"
+      ],
+      "findingIds": [],
+      "automationFiles": ["automation/IdentityServer.Automation.Ui/Journeys/Journey/SignInAndListGridTests.cs"],
+      "assertions": [
+        "The URL is /home, the h1 starts with 'Hello,', and the role list contains the expected role (Reader, User, Admin). A mismatch fails as a PREREQ_ROLE_MAPPING (UNK-04) diagnostic.",
+        "After an anonymous /apiresources deep link and Reader login, the final URL is /apiresources and the h3 'API Resources' is visible.",
+        "Applications: column headers 'Identifier' and 'Environment' are visible, the placeholder 'Search by Identifier, Display Name, System Permission, or Environment' is visible, and 'Reset all filters' and 'Reset grid' are visible.",
+        "System Permissions: the placeholder 'Search by Identifier or Description' is visible and an empty search shows 'None'.",
+        "Applications and API Resources: an empty search shows the NoDataTemplate text copied from source, and zero data rows remain.",
+        "'Reset all filters' restores rows when the environment has data, otherwise the empty state."
+      ],
+      "status": { "discovered": true, "implemented": true, "skipped": false, "executed": false }
+    },
+    {
+      "journeyId": "UI-J04",
+      "intent": "A Writer creates, edits, clones and deletes an application, with inline and server validation and the dirty-cancel confirmation.",
+      "suite": "Journey",
+      "requirementIds": ["REQ-UI-002"],
+      "productSourcePaths": [
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/ClientAppRegistration/ApplicationNewPage.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/ClientAppRegistration/ApplicationEditPage.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/ClientAppRegistration/ApplicationClonePage.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/ClientAppRegistration/ClientInfoNew.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/ClientAppRegistration/ClientInfoEdit.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/ClientAppRegistration/ClientInfoClone.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/Primitive/EditableFieldModal.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/Primitive/SystemPermissionEnvironmentPicker.razor",
+        "src/IdentityServer.Common/IdentityServer.Abstraction/Constants.cs"
+      ],
+      "routes": ["/applications", "/applications/new", "/applications/edit/{id}", "/applications/clone/{id}"],
+      "roles": ["Writer(User)"],
+      "stateInputs": [
+        "ADMIN_WRITER_USERNAME",
+        "ADMIN_WRITER_PASSWORD",
+        "TEST_SYSTEM_PERMISSION_ENV_ID",
+        "TEST_SYSTEM_PERMISSION_ENV_DISPLAY_NAME",
+        "AUTOMATION_DATA_PREFIX",
+        "AUTOMATION_ALLOW_MUTATION"
+      ],
+      "findingIds": [],
+      "automationFiles": ["automation/IdentityServer.Automation.Ui/Journeys/Journey/ApplicationLifecycleTests.cs"],
+      "assertions": [
+        "'Only lowercase letters, digits, and hyphens are allowed.' is shown.",
+        "'Identifier cannot exceed 50 characters.' is shown.",
+        "The Display Name required message is shown (the exact ClientDtoCreate attribute string, for example 'Display name cannot be empty or exceed 100 characters.').",
+        "The URL stays /applications/new and no notification appears.",
+        "The notification 'Application 'N1' created.' appears.",
+        "The URL matches /applications/edit/\\d+ and the h3 is Application '{display}'.",
+        "The 'Delete', 'Clone' and 'History' buttons are visible.",
+        "The notification 'Display Name updated.' appears and the plaintext display name shows the new value.",
+        "An ErrorAlert role=alert containing 'Error!' is visible, the URL stays /applications/new and no 'created.' notification appears.",
+        "The heading starts with 'Cloning Application', and the warning lists 'Secrets', 'API Scopes', 'CORS Origins' and 'Redirect URIs'.",
+        "'Please provide a new unique identifier.' is shown.",
+        "The notification 'New Application 'N2' created.' appears, followed by the N2 editor.",
+        "The first time, the URL stays /applications/new. The second time, it becomes /applications.",
+        "The ErrorAlert role=alert is visible and no 'Delete' button is shown."
+      ],
+      "status": { "discovered": true, "implemented": true, "skipped": false, "executed": false }
+    },
+    {
+      "journeyId": "UI-J05",
+      "intent": "A Writer creates, clones and deletes an API resource, with inline validation.",
+      "suite": "Journey",
+      "requirementIds": ["REQ-UI-002"],
+      "productSourcePaths": [
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/ApiResource/ApiResourceListPage.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/ApiResource/ApiResourceNewPage.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/ApiResource/ApiResourceEditPage.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/ApiResource/ApiResourceClonePage.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/ApiResource/ApiResourceInfoNew.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/ApiResource/ApiResourceInfoClone.razor",
+        "src/IdentityServer.Common/IdentityServer.Abstraction/Constants.cs"
+      ],
+      "routes": ["/apiresources", "/apiresources/new", "/apiresources/edit/{id}", "/apiresources/clone/{id}"],
+      "roles": ["Writer(User)"],
+      "stateInputs": [
+        "ADMIN_WRITER_USERNAME",
+        "ADMIN_WRITER_PASSWORD",
+        "TEST_SYSTEM_PERMISSION_ENV_DISPLAY_NAME",
+        "AUTOMATION_DATA_PREFIX",
+        "AUTOMATION_ALLOW_MUTATION"
+      ],
+      "findingIds": [],
+      "automationFiles": ["automation/IdentityServer.Automation.Ui/Journeys/Journey/ApiResourceLifecycleTests.cs"],
+      "assertions": [
+        "'Only lowercase letters, digits, and hyphens are allowed.' is shown and the URL stays /apiresources/new.",
+        "The notification 'API Resource 'A1' created.' appears.",
+        "The URL matches /apiresources/edit/\\d+ and the h3 is API Resource '{display}'.",
+        "The heading starts with 'Cloning API Resource' and the warning lists 'Secrets' and 'Role Mappings'.",
+        "'Please provide a new unique identifier.' is shown.",
+        "The notification 'New API Resource 'A2' created.' appears and the A2 editor opens."
+      ],
+      "status": { "discovered": true, "implemented": true, "skipped": false, "executed": false }
+    },
+    {
+      "journeyId": "UI-J06",
+      "intent": "A secret is shown once with copy, validity is capped at 3 years, deletion works, and expiry banners match the seeded states.",
+      "suite": "Journey",
+      "requirementIds": ["REQ-UI-003"],
+      "productSourcePaths": [
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/ClientAppRegistration/ClientSecretList.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/Primitive/NewSecretForm.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/Primitive/InfoBoxModal.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/Primitive/Banner/BannerSecretBase.razor.cs",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/Primitive/Banner/BannerSecretExpired.razor.cs",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/Primitive/Banner/BannerSecretExpiring.razor.cs",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/Primitive/Banner/BannerSecretNoExpiration.razor.cs"
+      ],
+      "routes": ["/applications/edit/{id}"],
+      "roles": ["Writer(User)", "Reader"],
+      "stateInputs": [
+        "ADMIN_WRITER_USERNAME",
+        "ADMIN_WRITER_PASSWORD",
+        "ADMIN_READER_USERNAME",
+        "ADMIN_READER_PASSWORD",
+        "UI_SEED_EXPIRED_SECRET_APP_ID",
+        "UI_SEED_EXPIRING_SECRET_APP_ID",
+        "UI_SEED_NOEXPIRY_SECRET_APP_ID",
+        "TEST_SYSTEM_PERMISSION_ENV_DISPLAY_NAME",
+        "AUTOMATION_DATA_PREFIX",
+        "AUTOMATION_ALLOW_MUTATION"
+      ],
+      "findingIds": [],
+      "automationFiles": ["automation/IdentityServer.Automation.Ui/Journeys/Journey/SecretAndExpiryBannerTests.cs"],
+      "assertions": [
+        "The notification 'New secret '{desc}' Created.' appears.",
+        "The dialog 'New Secret Value' shows 'Warning! The secret value is only displayed once.', and the textbox 'Value of the created secret' has a non-empty value (regex assertion; the value is not read into code).",
+        "The notification 'The secret value was copied to the clipboard!' appears.",
+        "After closing and reloading, the 'Value of the created secret' textbox is absent and the row with the description shows the 'Expires' column.",
+        "None of 'Secrets Expired:', 'Secrets Expiring Soon:' or 'Secrets Without Expiration:' is visible.",
+        "The numeric input value is 3, or a validation message from NewSecretForm.razor is shown, and 'Create' does not produce a secret expiring after 3 years.",
+        "The duplicate-description message copied from NewSecretForm.razor is shown and no new row is added.",
+        "The dialog text 'Are you sure you want to delete this secret?' is shown, then the notification 'Secret '{desc}' Deleted.' appears and the empty text returns.",
+        "For each seed (expired: 'Secrets Expired:'; expiring: 'Secrets Expiring Soon:' and 'will expire in less than 60 days.'; no expiry: 'Secrets Without Expiration:') the matching role=alert banner is visible and contains a count of at least 1, and the other two banner types for that seed are absent."
+      ],
+      "status": { "discovered": true, "implemented": true, "skipped": false, "executed": false }
+    },
+    {
+      "journeyId": "UI-J07",
+      "intent": "The history timeline shows an edit, and undo requires confirmation that can be cancelled.",
+      "suite": "Journey",
+      "requirementIds": ["REQ-UI-004"],
+      "productSourcePaths": [
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/ClientAppRegistration/ApplicationHistoryPage.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/History/HistoryTimeline.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/History/HistoryButton.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/History/UndoConfirmationDialog.razor"
+      ],
+      "routes": ["/applications/edit/{id}", "/applications/{id}/history"],
+      "roles": ["Writer(User)"],
+      "stateInputs": [
+        "ADMIN_WRITER_USERNAME",
+        "ADMIN_WRITER_PASSWORD",
+        "TEST_SYSTEM_PERMISSION_ENV_DISPLAY_NAME",
+        "AUTOMATION_DATA_PREFIX",
+        "AUTOMATION_ALLOW_MUTATION"
+      ],
+      "findingIds": [],
+      "automationFiles": ["automation/IdentityServer.Automation.Ui/Journeys/Journey/HistoryUndoTests.cs"],
+      "assertions": [
+        "The URL is /applications/{id}/history and the h3 is History for '{name}'.",
+        "The headers 'Date/Time', 'Event', 'Entity', 'Changed By' and 'Changes' are visible, and a row shows the change.",
+        "Searching 'Search all fields...' for '{runId8}-nomatch' shows 'No history entries match the current filters.' 'Reset all filters' restores the rows.",
+        "The dialog 'Undo this change?' shows 'The following change will be applied:' and the field 'Display Name' with D1 → D0.",
+        "After 'Cancel', the dialog closes and no notification appears.",
+        "After 'Confirm Undo', the notification 'Change undone successfully.' appears and the editor display name is D0."
+      ],
+      "status": { "discovered": true, "implemented": true, "skipped": false, "executed": false }
+    },
+    {
+      "journeyId": "UI-J08",
+      "intent": "The role import wizard validates, compares and applies a file, and the export downloads the imported roles.",
+      "suite": "Journey",
+      "requirementIds": ["REQ-UI-005"],
+      "productSourcePaths": [
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/ClientAppRegistration/ApplicationRoleImportPage.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/ClientAppRegistration/ClientRoleMapList.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/ClientAppRegistration/ClientRoleExport.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/Primitive/ExportImport/Role/RoleImportWizard.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/Primitive/ExportImport/Role/RoleExportDialog.razor"
+      ],
+      "routes": ["/applications/edit/{id}", "/applications/edit/{id}/import/roles"],
+      "roles": ["Writer(User)"],
+      "stateInputs": [
+        "ADMIN_WRITER_USERNAME",
+        "ADMIN_WRITER_PASSWORD",
+        "TEST_ROLE_MAPPING_GROUP_ID",
+        "TEST_SYSTEM_PERMISSION_ENV_DISPLAY_NAME",
+        "AUTOMATION_DATA_PREFIX",
+        "AUTOMATION_ALLOW_MUTATION"
+      ],
+      "findingIds": [],
+      "automationFiles": ["automation/IdentityServer.Automation.Ui/Journeys/Journey/RoleExportImportTests.cs"],
+      "assertions": [
+        "The h3 starts with 'Import Role Mappings for Application'.",
+        "'The provided file was not recognized as a valid role mappings data.' is shown in alert-danger.",
+        "'Validate' does not advance past 'Select File'. 'Reset Selected File' clears the selection.",
+        "'Selected File Metadata' shows 'Roles in File, Total' = 1.",
+        "The Validation step shows no errors.",
+        "Review shows 'Planned changes review', 'Add (Merge)' is checked, and the comparison lists the role as new.",
+        "'Import completed successfully!' is shown, and the editor role section lists the role.",
+        "The confirm-leaving dialog appears and the URL stays on /import/roles.",
+        "'Please select at least one role mapping type to export' is shown.",
+        "The download filename starts with 'roleMappings_Client_R1_' and ends with '.json'.",
+        "The parsed JSON has Metadata.Entity.Name = R1 and Roles contains the imported role. The file is deleted in finally."
+      ],
+      "status": { "discovered": true, "implemented": true, "skipped": false, "executed": false }
+    },
+    {
+      "journeyId": "UI-J09",
+      "intent": "Create a system permission with validation, add an environment, assign Reader then Writer through the role picker, and tear down.",
+      "suite": "Journey",
+      "requirementIds": ["REQ-UI-006"],
+      "productSourcePaths": [
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/SystemPermission/SystemPermissionListPage.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/SystemPermission/SystemPermissionNewPage.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/SystemPermission/SystemPermissionEditPage.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/SystemPermission/SystemPermissionCreateForm.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/SystemPermission/SystemPermissionInfo.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/SystemPermission/SystemPermissionEnvironmentInfo.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/SystemPermission/SystemPermissionRolePicker.razor",
+        "src/IdentityServer.Common/IdentityServer.Abstraction/Constants.cs"
+      ],
+      "routes": ["/systempermissions", "/systempermissions/new", "/systempermissions/edit/{id}"],
+      "roles": ["Admin"],
+      "stateInputs": ["TEST_SP_ENVIRONMENT_NAME", "TEST_ROLE_ASSIGNEE_DISPLAY_NAME"],
+      "findingIds": [],
+      "automationFiles": ["automation/IdentityServer.Automation.Ui/Journeys/Journey/SystemPermissionRoleTests.cs"],
+      "assertions": [
+        "'Only lowercase letters, digits, and hyphens are allowed.' is shown, then 'Name cannot exceed 50 characters.' is shown, and the URL stays /systempermissions/new.",
+        "The notification 'New System Permission 'P1' Created.' appears, the URL matches /systempermissions/edit/\\d+ and the h3 is System Permission 'P1'.",
+        "'Environment '{env}' created.' appears and the card 'Roles - {env}' shows 'None'.",
+        "The dialog 'New System Permission Role for '{env}'' lists exactly 'Reader' and 'Writer' and no 'None'. After selection, 'Role: Reader' and 'Users: 1 selected' are shown.",
+        "'Granted Reader Role to '{name}' in {env}.' appears and the table row Role is 'Reader'.",
+        "'Updated '{name}' in {env} to Writer.' appears and the row Role is 'Writer', not a duplicate row.",
+        "'No users matching criteria.' is shown and 'Assign Role' is absent. The close button 'Close' dismisses the drawer."
+      ],
+      "status": { "discovered": true, "implemented": true, "skipped": false, "executed": false }
+    },
+    {
+      "journeyId": "UI-J10",
+      "intent": "Write controls are unavailable to the Reader, and write routes deny access. Logout ends the session.",
+      "suite": "Journey",
+      "requirementIds": ["REQ-UI-001", "REQ-UI-002", "REQ-UI-003", "REQ-UI-006", "REQ-IDS-UI-001"],
+      "productSourcePaths": [
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/App.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/UserRoleBasePage.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/Primitive/ReturnHomeOrLogout.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/ClientAppRegistration/ApplicationEditPage.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/ClientAppRegistration/ClientInfoEdit.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/ClientAppRegistration/ClientSecretList.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/ClientAppRegistration/ClientRoleMapList.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Components/Primitive/LogoutButton.razor",
+        "src/IdentityServer.UI.Admin/IdentityServer.AdminPortal.Web/Pages/Misc/SignedOutPage.razor",
+        "src/IdentityServer/IdentityServer/Pages/Account/Logout/Index.cshtml.cs"
+      ],
+      "routes": [
+        "/applications",
+        "/applications/edit/{UI_READONLY_APPLICATION_ID}",
+        "/applications/clone/{id}",
+        "/applications/new",
+        "/apiresources/new",
+        "/systempermissions",
+        "/systempermissions/new",
+        "/authentication/logout",
+        "/bye"
+      ],
+      "roles": ["Reader"],
+      "stateInputs": ["ADMIN_READER_USERNAME", "ADMIN_READER_PASSWORD", "UI_READONLY_APPLICATION_ID"],
+      "findingIds": [],
+      "automationFiles": ["automation/IdentityServer.Automation.Ui/Journeys/Journey/ReaderReadOnlyAndLogoutTests.cs"],
+      "assertions": [
+        "The links 'Create New Application', 'Create New API Resource' and 'Create New System Permission' are absent once the grid is ready.",
+        "The h3 is visible. 'Delete', 'Add New Secret', the 'Import' link and the pencil 'Edit' buttons are absent, and the switches 'Is Enabled', 'Require Client Secret' and 'Require PKCE' are disabled.",
+        "'Clone' is visible. Clicking it shows 'Access denied. You do not have permission to view this page.'",
+        "For /applications/new, /apiresources/new and /systempermissions/new, 'Access denied. You do not have permission to view this page.' is shown and no form 'Create' button is visible.",
+        "The alert 'You have logged out of Identity Server.' and the link 'Click here' are visible.",
+        "/applications then routes to / with the 'Log in' button, which shows the session is gone."
+      ],
+      "status": { "discovered": true, "implemented": true, "skipped": false, "executed": false }
+    }
+  ]
+}

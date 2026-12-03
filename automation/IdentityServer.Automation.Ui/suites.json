@@ -1,0 +1,54 @@
+{
+  "project": "IdentityServer.Automation.Ui",
+  "namespaceRoot": "IdentityServer.Automation.Ui.Journeys",
+  "common": {
+    "required": ["IDS_BASE_URL", "ADMIN_BASE_URL", "AUTOMATION_TARGET_TIER"],
+    "optional": ["AUTOMATION_FORBIDDEN_TIERS", "IDS_ENV_NAME"]
+  },
+  "browserOptional": ["IDS_EXTERNAL_PROVIDER_DISPLAY_NAME", "AUTOMATION_CAPTURE_TRACES"],
+  "suites": [
+    {
+      "name": "Anonymous",
+      "namespace": "IdentityServer.Automation.Ui.Journeys.Anonymous",
+      "requiresBrowser": true,
+      "mutating": false,
+      "mergeEligible": true,
+      "required": ["ADMIN_OIDC_REDIRECT_URI"],
+      "secrets": [],
+      "optional": ["IDS_EXTERNAL_PROVIDER_DISPLAY_NAME"],
+      "classScoped": []
+    },
+    {
+      "name": "Journey",
+      "namespace": "IdentityServer.Automation.Ui.Journeys.Journey",
+      "requiresBrowser": true,
+      "mutating": true,
+      "mergeEligible": false,
+      "required": [
+        "TEST_SYSTEM_PERMISSION_ENV_ID",
+        "TEST_SYSTEM_PERMISSION_ENV_DISPLAY_NAME",
+        "AUTOMATION_DATA_PREFIX",
+        "AUTOMATION_ALLOW_MUTATION",
+        "ADMIN_OIDC_REDIRECT_URI",
+        "UI_SEED_EXPIRED_SECRET_APP_ID",
+        "UI_SEED_EXPIRING_SECRET_APP_ID",
+        "UI_SEED_NOEXPIRY_SECRET_APP_ID",
+        "UI_READONLY_APPLICATION_ID",
+        "TEST_ROLE_MAPPING_GROUP_ID",
+        "TEST_SP_ENVIRONMENT_NAME",
+        "TEST_ROLE_ASSIGNEE_DISPLAY_NAME",
+        "ADMIN_SECRET_MAX_VALIDITY_YEARS"
+      ],
+      "secrets": [
+        "ADMIN_READER_USERNAME",
+        "ADMIN_READER_PASSWORD",
+        "ADMIN_WRITER_USERNAME",
+        "ADMIN_WRITER_PASSWORD",
+        "ADMIN_ADMIN_USERNAME",
+        "ADMIN_ADMIN_PASSWORD"
+      ],
+      "optional": [],
+      "classScoped": []
+    }
+  ]
+}

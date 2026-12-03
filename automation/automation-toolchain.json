@@ -1,0 +1,36 @@
+{
+  "recordedBy": "sdlc-foundry",
+  "recordedAt": "2026-11-27T16:26:28.4579422Z",
+  "runId": "run-20261125T115524965Z-0a5333f1",
+  "blueprintSha256": "453806d0941cbd7735f37dbc69c2bfe9a30078ed1543b06079d484e25c18029b",
+  "toolchains": [
+    {
+      "id": "nuget-nunit-4-on-vstest-microsoft-net-test-sdk-nunit3testadapter",
+      "ecosystem": "nuget",
+      "language": "C#",
+      "testFramework": "NUnit 4 on VSTest (Microsoft.NET.Test.Sdk + NUnit3TestAdapter)",
+      "runtime": {
+        "sdkMajor": 10,
+        "targetFramework": "net10.0"
+      },
+      "projects": [
+        "automation/IdentityServer.Automation.Api"
+      ],
+      "sha256": "c29079d1e5015c3b873c97e5b2ca9dca30a661e7427c6c798e9cafab36659faf"
+    },
+    {
+      "id": "nuget-nunit-4-on-vstest-with-microsoft-playwright-net",
+      "ecosystem": "nuget",
+      "language": "C#",
+      "testFramework": "NUnit 4 on VSTest with Microsoft.Playwright (.NET)",
+      "runtime": {
+        "sdkMajor": 10,
+        "targetFramework": "net10.0"
+      },
+      "projects": [
+        "automation/IdentityServer.Automation.Ui"
+      ],
+      "sha256": "d9252d7f13b8af0bab52ca7935f4d0c9d0adf0d5dc023d1bd345b8540e32f743"
+    }
+  ]
+}

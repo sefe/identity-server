@@ -1,0 +1,16 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+
+[*.cs]
+indent_style = space
+indent_size = 4
+csharp_style_namespace_declarations = file_scoped:suggestion
+dotnet_diagnostic.NUnit2007.severity = warning
+
+[*.{json,yml,props,csproj,config}]
+indent_style = space
+indent_size = 2
