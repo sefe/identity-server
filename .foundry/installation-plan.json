@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "installationId": "install-c22ccd292339",
+  "createdAt": "2026-12-03T11:56:21.0428298Z",
+  "targetBranch": "main",
+  "configurationHash": "c22ccd2923399bb9e202618cfb2e8e46e86e6fb8712166a338c32d1d77b4fc33",
+  "analysisRunId": "run-20261125T115524965Z-0a5333f1",
+  "managedFiles": [
+    {
+      "path": ".github/workflows/foundry-router.yml",
+      "sha256": "7d84f9b9c6697d933d2b488c025bb2f0ec87792f7aa5bac4c77ba3efbed332cc"
+    },
+    {
+      "path": ".github/workflows/foundry-triage.yml",
+      "sha256": "63ebabb5fbcb176cedefcff65a323c2eac3b8c45ca84fd3f89d5f2add3a84615"
+    },
+    {
+      "path": ".github/workflows/foundry-finalize.yml",
+      "sha256": "3a76c94f8dd8a5cff9314811d35b399fe4f293a85a21ab8e07f6729616872155"
+    },
+    {
+      "path": ".foundry/project.json",
+      "sha256": "5b984c75b3c77794628010041cabad8f6b54660a47b89f261d8a9473227ef55b"
+    },
+    {
+      "path": ".foundry/bootstrap.json",
+      "sha256": "c22ccd2923399bb9e202618cfb2e8e46e86e6fb8712166a338c32d1d77b4fc33"
+    },
+    {
+      "path": ".github/workflows/automation-api.yml",
+      "sha256": "ffb460ea47d3f5f60424f66bf2981b9a1dd313d07b6b128f6bda4298cf709a7d"
+    },
+    {
+      "path": ".github/workflows/automation-ui.yml",
+      "sha256": "af161c948a8b864d4b4ae35f7e6d092c44309e9a66bab310219146395fb39e48"
+    }
+  ],
+  "pipelines": [
+    {
+      "key": "sdlc-router",
+      "name": "Foundry Router",
+      "folder": ".github/workflows",
+      "yamlPath": ".github/workflows/foundry-router.yml",
+      "enabled": true,
+      "smoke": false
+    },
+    {
+      "key": "failed-build-triage",
+      "name": "Foundry Failure Triage",
+      "folder": ".github/workflows",
+      "yamlPath": ".github/workflows/foundry-triage.yml",
+      "enabled": true,
+      "smoke": false
+    },
+    {
+      "key": "finalize",
+      "name": "Foundry Finalize",
+      "folder": ".github/workflows",
+      "yamlPath": ".github/workflows/foundry-finalize.yml",
+      "enabled": true,
+      "smoke": false
+    },
+    {
+      "key": "agent-1",
+      "name": "automation-api",
+      "folder": ".github/workflows",
+      "yamlPath": ".github/workflows/automation-api.yml",
+      "enabled": true,
+      "smoke": false
+    },
+    {
+      "key": "agent-2",
+      "name": "automation-ui",
+      "folder": ".github/workflows",
+      "yamlPath": ".github/workflows/automation-ui.yml",
+      "enabled": true,
+      "smoke": false
+    }
+  ]
+}

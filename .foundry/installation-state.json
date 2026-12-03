@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "installationId": "install-c22ccd292339",
+  "status": "awaiting_merge",
+  "updatedAt": "2026-12-03T11:56:21.0434994Z",
+  "targetBranch": "main",
+  "planHash": "35098518d18e0bc269a6dbbd3d7dae64e67d1fc6232bfdcd5a7ff4aae5eed424",
+  "configurationHash": "c22ccd2923399bb9e202618cfb2e8e46e86e6fb8712166a338c32d1d77b4fc33",
+  "commitSha": "",
+  "pipelines": [],
+  "evidence": [
+    "GitHub discovers workflows after the reviewed PR is merged. No Azure registration is needed."
+  ]
+}

@@ -1,0 +1,611 @@
+name: automation-api
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_environment:
+        description: GitHub Environment that holds the non-production automation inputs
+        type: choice
+        required: true
+        default: automation-nonprod
+        options:
+          - automation-nonprod
+      suite:
+        description: Suite to run; all-read-only runs every merge-eligible suite in suites.json
+        type: choice
+        required: true
+        default: Anonymous
+        options:
+          - Anonymous
+          - M2M
+          - TokenExchange
+          - Introspection
+          - UserToken
+          - AdminRead
+          - AdminWrite
+          - all-read-only
+      allow_mutation:
+        description: Allow suites that write to the shared non-production tier (AdminWrite)
+        type: boolean
+        required: false
+        default: false
+      upload_traces:
+        description: Capture Playwright traces of failed browser tests and upload them from private repositories only (3-day retention)
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: automation-api-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+
+jobs:
+  environment-free:
+    name: environment-free
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: automation/IdentityServer.Automation.Api
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore (locked mode)
+        id: restore
+        shell: bash
+        run: dotnet restore --locked-mode
+
+      - name: Build
+        shell: bash
+        run: dotnet build --no-restore -c Release
+
+      - name: Environment-free tests (csproj default filter TestCategory!=Deployed)
+        shell: bash
+        run: dotnet test --no-build -c Release --logger 'trx;LogFileName=IdentityServer.Automation.Api-environment-free.trx' --results-directory TestResults
+
+      - name: Shared parity with IdentityServer.Automation.Ui
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: git diff --no-index --exit-code Shared ../IdentityServer.Automation.Ui/Shared
+
+      - name: TLS-bypass scan (*.cs)
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $patterns = @(
+            'DangerousAcceptAnyServerCertificateValidator',
+            'ServerCertificateCustomValidationCallback',
+            'IgnoreHTTPSErrors[ ]*=[ ]*true',
+            'NODE_TLS_REJECT_UNAUTHORIZED'
+          )
+          $root = (Get-Location).Path
+          $separator = [IO.Path]::DirectorySeparatorChar
+          $hits = [System.Collections.Generic.List[string]]::new()
+          foreach ($file in (Get-ChildItem -Path $root -Recurse -File -Filter '*.cs')) {
+            $relative = [IO.Path]::GetRelativePath($root, $file.FullName)
+            $segments = $relative.Split($separator)
+            if ($segments -contains 'bin' -or $segments -contains 'obj') { continue }
+            $lineNumber = 0
+            foreach ($line in [IO.File]::ReadLines($file.FullName)) {
+              $lineNumber++
+              $trimmed = $line.Trim()
+              if ($trimmed.StartsWith('//') -or $trimmed.StartsWith('/*') -or $trimmed.StartsWith('*')) { continue }
+              foreach ($pattern in $patterns) {
+                if ($line -match $pattern) {
+                  $hits.Add($relative + ':' + $lineNumber)
+                  break
+                }
+              }
+            }
+          }
+          if ($hits.Count -gt 0) {
+            foreach ($hit in $hits) { Write-Output ('::error::TLS validation bypass at ' + $hit) }
+            exit 1
+          }
+          Write-Output 'No TLS validation bypass found in *.cs (comment lines are excluded, as in API-SUP-008).'
+
+      - name: Vulnerability gate (fails on High or Critical)
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path TestResults | Out-Null
+          $output = dotnet list package --vulnerable --include-transitive --format json
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output '::error::dotnet list package --vulnerable failed.'
+            exit 1
+          }
+          $text = $output -join [Environment]::NewLine
+          Set-Content -Path TestResults/vulnerabilities.json -Value $text -Encoding utf8
+          $report = $text | ConvertFrom-Json
+          $blocking = [System.Collections.Generic.List[string]]::new()
+          $other = [System.Collections.Generic.List[string]]::new()
+          foreach ($project in @($report.projects)) {
+            if ($null -eq $project) { continue }
+            foreach ($framework in @($project.frameworks)) {
+              if ($null -eq $framework) { continue }
+              foreach ($package in (@($framework.topLevelPackages) + @($framework.transitivePackages))) {
+                if ($null -eq $package) { continue }
+                foreach ($vulnerability in @($package.vulnerabilities)) {
+                  if ($null -eq $vulnerability) { continue }
+                  $entry = '{0} {1} {2} {3}' -f $package.id, $package.resolvedVersion, $vulnerability.severity, $vulnerability.advisoryurl
+                  if (@('High', 'Critical') -contains [string]$vulnerability.severity) { $blocking.Add($entry) } else { $other.Add($entry) }
+                }
+              }
+            }
+          }
+          foreach ($problem in @($report.problems)) {
+            if ($null -ne $problem) { Write-Output ('::warning::' + [string]$problem.text) }
+          }
+          foreach ($entry in $other) { Write-Output ('::warning::Vulnerable package below High: ' + $entry) }
+          if ($blocking.Count -gt 0) {
+            foreach ($entry in $blocking) { Write-Output ('::error::Vulnerable package (High/Critical): ' + $entry) }
+            exit 1
+          }
+          Write-Output 'No High or Critical vulnerabilities reported.'
+
+      - name: Upload environment-free results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-environment-free
+          path: |
+            automation/IdentityServer.Automation.Api/TestResults/
+            !automation/IdentityServer.Automation.Api/TestResults/**/*.dmp
+          retention-days: 14
+          if-no-files-found: warn
+
+  deployed:
+    name: deployed
+    needs: environment-free
+    if: ${{ github.ref == 'refs/heads/main' && github.repository == 'sefe/identity-server' && github.event_name == 'workflow_dispatch' }}
+    environment: ${{ inputs.target_environment }}
+    runs-on: ${{ vars.AUTOMATION_RUNNER_LABEL || 'ubuntu-latest' }}
+    timeout-minutes: 150
+    concurrency:
+      group: ${{ inputs.allow_mutation && 'automation-nonprod-mutation' || format('automation-api-deployed-{0}', github.ref) }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: automation/IdentityServer.Automation.Api
+    steps:
+      - name: Ref guard
+        working-directory: ${{ github.workspace }}
+        shell: pwsh
+        env:
+          REF: ${{ github.ref }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if ($env:REF -cne 'refs/heads/main' -or $env:REPOSITORY -cne 'sefe/identity-server' -or $env:EVENT -cne 'workflow_dispatch') {
+            Write-Output '::error::Deployed suites run only for workflow_dispatch on refs/heads/main of sefe/identity-server.'
+            exit 1
+          }
+          Write-Output 'Ref guard passed.'
+
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Select suites
+        id: select
+        shell: pwsh
+        env:
+          SUITE: ${{ inputs.suite }}
+          ALLOW_MUTATION: ${{ inputs.allow_mutation }}
+        run: |
+          $manifest = Get-Content -Raw -Path suites.json | ConvertFrom-Json
+          $suites = @($manifest.suites)
+          if ($env:SUITE -ceq 'all-read-only') {
+            $selected = @($suites | Where-Object { $_.mergeEligible -eq $true -and $_.mutating -ne $true })
+          } else {
+            $selected = @($suites | Where-Object { $_.name -ceq $env:SUITE })
+            if ($selected.Count -ne 1) {
+              Write-Output '::error::The requested suite is not declared in suites.json.'
+              exit 1
+            }
+          }
+          if ($selected.Count -eq 0) {
+            Write-Output '::error::No suite was selected.'
+            exit 1
+          }
+          foreach ($suite in $selected) {
+            if ($suite.mutating -eq $true -and $env:ALLOW_MUTATION -cne 'true') {
+              Write-Output ('::error::Suite ' + $suite.name + ' writes to the shared tier and needs allow_mutation=true.')
+              exit 1
+            }
+          }
+          $names = [string[]]@($selected | ForEach-Object { $_.name })
+          $suitesJson = ConvertTo-Json -InputObject $names -Compress
+          $browser = 'false'
+          if (@($selected | Where-Object { $_.requiresBrowser -eq $true }).Count -gt 0) { $browser = 'true' }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value ('suites=' + $suitesJson) -Encoding utf8
+          Add-Content -Path $env:GITHUB_OUTPUT -Value ('browser=' + $browser) -Encoding utf8
+          Write-Output ('Selected suites: ' + $suitesJson + '; browser: ' + $browser)
+
+      - name: Prerequisite preflight (presence only)
+        id: preflight
+        shell: pwsh
+        env:
+          SUITES: ${{ steps.select.outputs.suites }}
+          PRESENT_IDS_BASE_URL: ${{ vars.IDS_BASE_URL != '' }}
+          PRESENT_ADMIN_BASE_URL: ${{ vars.ADMIN_BASE_URL != '' }}
+          PRESENT_AUTOMATION_TARGET_TIER: ${{ vars.AUTOMATION_TARGET_TIER != '' }}
+          PRESENT_AUTOMATION_FORBIDDEN_TIERS: ${{ vars.AUTOMATION_FORBIDDEN_TIERS != '' }}
+          PRESENT_IDS_ENV_NAME: ${{ vars.IDS_ENV_NAME != '' }}
+          PRESENT_IDS_EXTERNAL_PROVIDER_DISPLAY_NAME: ${{ vars.IDS_EXTERNAL_PROVIDER_DISPLAY_NAME != '' }}
+          PRESENT_AUTOMATION_CAPTURE_TRACES: ${{ inputs.upload_traces }}
+          PRESENT_AUTOMATION_ALLOW_MUTATION: ${{ inputs.allow_mutation }}
+          PRESENT_AUTOMATION_DATA_PREFIX: ${{ vars.AUTOMATION_DATA_PREFIX != '' }}
+          PRESENT_IDS_M2M_CLIENT_ID: ${{ vars.IDS_M2M_CLIENT_ID != '' }}
+          PRESENT_IDS_LIMITED_CLIENT_ID: ${{ vars.IDS_LIMITED_CLIENT_ID != '' }}
+          PRESENT_IDS_TX_CLIENT_ID: ${{ vars.IDS_TX_CLIENT_ID != '' }}
+          PRESENT_IDS_TX_SUBJECT_CLIENT_ID: ${{ vars.IDS_TX_SUBJECT_CLIENT_ID != '' }}
+          PRESENT_IDS_TX_SUBJECT_SCOPE: ${{ vars.IDS_TX_SUBJECT_SCOPE != '' }}
+          PRESENT_IDS_TX_SUBJECT_REDIRECT_URI: ${{ vars.IDS_TX_SUBJECT_REDIRECT_URI != '' }}
+          PRESENT_ADMIN_OIDC_REDIRECT_URI: ${{ vars.ADMIN_OIDC_REDIRECT_URI != '' }}
+          PRESENT_ENTRA_TENANT_ID: ${{ vars.ENTRA_TENANT_ID != '' }}
+          PRESENT_ENTRA_SUBJECT_CLIENT_ID: ${{ vars.ENTRA_SUBJECT_CLIENT_ID != '' }}
+          PRESENT_ENTRA_SUBJECT_SCOPE: ${{ vars.ENTRA_SUBJECT_SCOPE != '' }}
+          PRESENT_IDS_INTROSPECTION_API_NAME: ${{ vars.IDS_INTROSPECTION_API_NAME != '' }}
+          PRESENT_IDS_REFERENCE_CLIENT_ID: ${{ vars.IDS_REFERENCE_CLIENT_ID != '' }}
+          PRESENT_IDS_LOOPBACK_CLIENT_ID: ${{ vars.IDS_LOOPBACK_CLIENT_ID != '' }}
+          PRESENT_IDS_LOOPBACK_REDIRECT_URI: ${{ vars.IDS_LOOPBACK_REDIRECT_URI != '' }}
+          PRESENT_TEST_SYSTEM_PERMISSION_ENV_ID: ${{ vars.TEST_SYSTEM_PERMISSION_ENV_ID != '' }}
+          PRESENT_AUTOMATION_ALLOW_SWEEP: ${{ vars.AUTOMATION_ALLOW_SWEEP != '' }}
+          PRESENT_CONFIG_PROPAGATION_MAX_SECONDS: ${{ vars.CONFIG_PROPAGATION_MAX_SECONDS != '' }}
+          PRESENT_ADMIN_SECRET_MAX_VALIDITY_YEARS: ${{ vars.ADMIN_SECRET_MAX_VALIDITY_YEARS != '' }}
+          PRESENT_IDS_M2M_CLIENT_SECRET: ${{ secrets.IDS_M2M_CLIENT_SECRET != '' }}
+          PRESENT_IDS_LIMITED_CLIENT_SECRET: ${{ secrets.IDS_LIMITED_CLIENT_SECRET != '' }}
+          PRESENT_IDS_TX_CLIENT_SECRET: ${{ secrets.IDS_TX_CLIENT_SECRET != '' }}
+          PRESENT_ENTRA_SUBJECT_CLIENT_SECRET: ${{ secrets.ENTRA_SUBJECT_CLIENT_SECRET != '' }}
+          PRESENT_IDS_INTROSPECTION_API_SECRET: ${{ secrets.IDS_INTROSPECTION_API_SECRET != '' }}
+          PRESENT_IDS_REFERENCE_CLIENT_SECRET: ${{ secrets.IDS_REFERENCE_CLIENT_SECRET != '' }}
+          PRESENT_ADMIN_READER_USERNAME: ${{ secrets.ADMIN_READER_USERNAME != '' }}
+          PRESENT_ADMIN_READER_PASSWORD: ${{ secrets.ADMIN_READER_PASSWORD != '' }}
+          PRESENT_ADMIN_WRITER_USERNAME: ${{ secrets.ADMIN_WRITER_USERNAME != '' }}
+          PRESENT_ADMIN_WRITER_PASSWORD: ${{ secrets.ADMIN_WRITER_PASSWORD != '' }}
+          PRESENT_ADMIN_ADMIN_USERNAME: ${{ secrets.ADMIN_ADMIN_USERNAME != '' }}
+          PRESENT_ADMIN_ADMIN_PASSWORD: ${{ secrets.ADMIN_ADMIN_PASSWORD != '' }}
+        run: |
+          New-Item -ItemType Directory -Force -Path TestResults | Out-Null
+          $manifest = Get-Content -Raw -Path suites.json | ConvertFrom-Json
+          $selected = @($env:SUITES | ConvertFrom-Json)
+          $missing = [System.Collections.Generic.List[string]]::new()
+          $symbols = [System.Collections.Generic.List[object]]::new()
+          foreach ($name in $selected) {
+            $suite = @($manifest.suites | Where-Object { $_.name -ceq $name })[0]
+            $browserOptional = @()
+            if ($suite.requiresBrowser -eq $true) { $browserOptional = @($manifest.browserOptional) }
+            $groups = [ordered]@{
+              required = @($manifest.common.required) + @($suite.required) + @($suite.secrets)
+              optional = @($manifest.common.optional) + @($suite.optional)
+              classScoped = @($suite.classScoped)
+              browserOptional = $browserOptional
+            }
+            foreach ($kind in @($groups.Keys)) {
+              foreach ($symbol in $groups[$kind]) {
+                if ([string]::IsNullOrEmpty($symbol)) { continue }
+                $flag = [Environment]::GetEnvironmentVariable('PRESENT_' + $symbol)
+                $state = 'missing'
+                if ($null -eq $flag) { $state = 'unmapped' } elseif ($flag -ceq 'true') { $state = 'present' }
+                $symbols.Add([ordered]@{ suite = $name; kind = $kind; symbol = $symbol; state = $state })
+                Write-Output ($name + ' ' + $kind + ' ' + $symbol + ': ' + $state)
+                if ($kind -eq 'required' -and $state -ne 'present') {
+                  $missing.Add('PREREQ_' + $state.ToUpperInvariant() + ':' + $symbol + ' (' + $name + ')')
+                } elseif ($state -eq 'unmapped') {
+                  $missing.Add('PREREQ_UNMAPPED:' + $symbol + ' (' + $name + ')')
+                } elseif ($kind -eq 'classScoped' -and $state -ne 'present') {
+                  Write-Output ('::warning::Class-scoped input ' + $symbol + ' is ' + $state + '; test classes that need it fail in their OneTimeSetUp.')
+                }
+              }
+            }
+          }
+          $result = [ordered]@{ suites = $selected; missing = $missing; symbols = $symbols }
+          $result | ConvertTo-Json -Depth 5 | Set-Content -Path TestResults/preflight.json -Encoding utf8
+          if ($missing.Count -gt 0) {
+            foreach ($code in $missing) { Write-Output ('::error::' + $code) }
+            exit 1
+          }
+          Write-Output 'All required inputs are present.'
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore (locked mode)
+        shell: bash
+        run: dotnet restore --locked-mode
+
+      - name: Build
+        id: build
+        shell: bash
+        run: dotnet build --no-restore -c Release
+
+      - name: Install Chromium
+        id: browsers
+        if: ${{ steps.select.outputs.browser == 'true' }}
+        shell: pwsh
+        env:
+          PLAYWRIGHT_DOWNLOAD_HOST: ${{ vars.PLAYWRIGHT_DOWNLOAD_HOST }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:PLAYWRIGHT_DOWNLOAD_HOST)) {
+            Remove-Item -Path Env:PLAYWRIGHT_DOWNLOAD_HOST -ErrorAction SilentlyContinue
+          } else {
+            $hostUri = $null
+            $valid = [Uri]::TryCreate($env:PLAYWRIGHT_DOWNLOAD_HOST, [UriKind]::Absolute, [ref]$hostUri)
+            if (-not $valid -or $hostUri.Scheme -cne 'https' -or -not [string]::IsNullOrEmpty($hostUri.UserInfo)) {
+              Write-Output '::error::PLAYWRIGHT_DOWNLOAD_HOST must be an absolute https URL without credentials.'
+              exit 1
+            }
+          }
+          & ./bin/Release/net10.0/playwright.ps1 install --with-deps chromium
+          if ($LASTEXITCODE -ne 0) {
+            Write-Output '::error::Playwright Chromium installation failed.'
+            exit 1
+          }
+
+      - name: Suite Anonymous
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' && steps.build.outcome == 'success' && contains(fromJSON(steps.select.outputs.suites), 'Anonymous') }}
+        timeout-minutes: 10
+        shell: bash
+        env:
+          IDS_BASE_URL: ${{ vars.IDS_BASE_URL }}
+          ADMIN_BASE_URL: ${{ vars.ADMIN_BASE_URL }}
+          AUTOMATION_TARGET_TIER: ${{ vars.AUTOMATION_TARGET_TIER }}
+          AUTOMATION_FORBIDDEN_TIERS: ${{ vars.AUTOMATION_FORBIDDEN_TIERS }}
+          IDS_ENV_NAME: ${{ vars.IDS_ENV_NAME }}
+          AUTOMATION_DATA_PREFIX: ${{ vars.AUTOMATION_DATA_PREFIX }}
+        run: dotnet test --no-build -c Release --filter 'TestCategory=Deployed&TestCategory=Anonymous' --blame-hang-timeout 10m --blame-hang-dump-type none --logger 'trx;LogFileName=IdentityServer.Automation.Api-Anonymous.trx' --results-directory TestResults
+
+      - name: Suite M2M
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' && steps.build.outcome == 'success' && contains(fromJSON(steps.select.outputs.suites), 'M2M') }}
+        timeout-minutes: 10
+        shell: bash
+        env:
+          IDS_BASE_URL: ${{ vars.IDS_BASE_URL }}
+          ADMIN_BASE_URL: ${{ vars.ADMIN_BASE_URL }}
+          AUTOMATION_TARGET_TIER: ${{ vars.AUTOMATION_TARGET_TIER }}
+          AUTOMATION_FORBIDDEN_TIERS: ${{ vars.AUTOMATION_FORBIDDEN_TIERS }}
+          IDS_ENV_NAME: ${{ vars.IDS_ENV_NAME }}
+          IDS_M2M_CLIENT_ID: ${{ vars.IDS_M2M_CLIENT_ID }}
+          IDS_LIMITED_CLIENT_ID: ${{ vars.IDS_LIMITED_CLIENT_ID }}
+          IDS_M2M_CLIENT_SECRET: ${{ secrets.IDS_M2M_CLIENT_SECRET }}
+          IDS_LIMITED_CLIENT_SECRET: ${{ secrets.IDS_LIMITED_CLIENT_SECRET }}
+        run: dotnet test --no-build -c Release --filter 'TestCategory=Deployed&TestCategory=M2M' --blame-hang-timeout 10m --blame-hang-dump-type none --logger 'trx;LogFileName=IdentityServer.Automation.Api-M2M.trx' --results-directory TestResults
+
+      - name: Suite TokenExchange
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' && steps.build.outcome == 'success' && steps.browsers.outcome != 'failure' && contains(fromJSON(steps.select.outputs.suites), 'TokenExchange') }}
+        timeout-minutes: 20
+        shell: bash
+        env:
+          IDS_BASE_URL: ${{ vars.IDS_BASE_URL }}
+          ADMIN_BASE_URL: ${{ vars.ADMIN_BASE_URL }}
+          AUTOMATION_TARGET_TIER: ${{ vars.AUTOMATION_TARGET_TIER }}
+          AUTOMATION_FORBIDDEN_TIERS: ${{ vars.AUTOMATION_FORBIDDEN_TIERS }}
+          IDS_ENV_NAME: ${{ vars.IDS_ENV_NAME }}
+          IDS_EXTERNAL_PROVIDER_DISPLAY_NAME: ${{ vars.IDS_EXTERNAL_PROVIDER_DISPLAY_NAME }}
+          AUTOMATION_CAPTURE_TRACES: ${{ inputs.upload_traces }}
+          IDS_TX_CLIENT_ID: ${{ vars.IDS_TX_CLIENT_ID }}
+          IDS_TX_SUBJECT_CLIENT_ID: ${{ vars.IDS_TX_SUBJECT_CLIENT_ID }}
+          IDS_TX_SUBJECT_SCOPE: ${{ vars.IDS_TX_SUBJECT_SCOPE }}
+          IDS_TX_SUBJECT_REDIRECT_URI: ${{ vars.IDS_TX_SUBJECT_REDIRECT_URI }}
+          ADMIN_OIDC_REDIRECT_URI: ${{ vars.ADMIN_OIDC_REDIRECT_URI }}
+          ENTRA_TENANT_ID: ${{ vars.ENTRA_TENANT_ID }}
+          ENTRA_SUBJECT_CLIENT_ID: ${{ vars.ENTRA_SUBJECT_CLIENT_ID }}
+          ENTRA_SUBJECT_SCOPE: ${{ vars.ENTRA_SUBJECT_SCOPE }}
+          IDS_M2M_CLIENT_ID: ${{ vars.IDS_M2M_CLIENT_ID }}
+          IDS_TX_CLIENT_SECRET: ${{ secrets.IDS_TX_CLIENT_SECRET }}
+          ENTRA_SUBJECT_CLIENT_SECRET: ${{ secrets.ENTRA_SUBJECT_CLIENT_SECRET }}
+          ADMIN_READER_USERNAME: ${{ secrets.ADMIN_READER_USERNAME }}
+          ADMIN_READER_PASSWORD: ${{ secrets.ADMIN_READER_PASSWORD }}
+          IDS_M2M_CLIENT_SECRET: ${{ secrets.IDS_M2M_CLIENT_SECRET }}
+        run: dotnet test --no-build -c Release --filter 'TestCategory=Deployed&TestCategory=TokenExchange' --blame-hang-timeout 10m --blame-hang-dump-type none --logger 'trx;LogFileName=IdentityServer.Automation.Api-TokenExchange.trx' --results-directory TestResults
+
+      - name: Suite Introspection
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' && steps.build.outcome == 'success' && contains(fromJSON(steps.select.outputs.suites), 'Introspection') }}
+        timeout-minutes: 10
+        shell: bash
+        env:
+          IDS_BASE_URL: ${{ vars.IDS_BASE_URL }}
+          ADMIN_BASE_URL: ${{ vars.ADMIN_BASE_URL }}
+          AUTOMATION_TARGET_TIER: ${{ vars.AUTOMATION_TARGET_TIER }}
+          AUTOMATION_FORBIDDEN_TIERS: ${{ vars.AUTOMATION_FORBIDDEN_TIERS }}
+          IDS_ENV_NAME: ${{ vars.IDS_ENV_NAME }}
+          IDS_INTROSPECTION_API_NAME: ${{ vars.IDS_INTROSPECTION_API_NAME }}
+          IDS_REFERENCE_CLIENT_ID: ${{ vars.IDS_REFERENCE_CLIENT_ID }}
+          IDS_M2M_CLIENT_ID: ${{ vars.IDS_M2M_CLIENT_ID }}
+          IDS_INTROSPECTION_API_SECRET: ${{ secrets.IDS_INTROSPECTION_API_SECRET }}
+          IDS_REFERENCE_CLIENT_SECRET: ${{ secrets.IDS_REFERENCE_CLIENT_SECRET }}
+          IDS_M2M_CLIENT_SECRET: ${{ secrets.IDS_M2M_CLIENT_SECRET }}
+        run: dotnet test --no-build -c Release --filter 'TestCategory=Deployed&TestCategory=Introspection' --blame-hang-timeout 10m --blame-hang-dump-type none --logger 'trx;LogFileName=IdentityServer.Automation.Api-Introspection.trx' --results-directory TestResults
+
+      - name: Suite UserToken
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' && steps.build.outcome == 'success' && steps.browsers.outcome != 'failure' && contains(fromJSON(steps.select.outputs.suites), 'UserToken') }}
+        timeout-minutes: 20
+        shell: bash
+        env:
+          IDS_BASE_URL: ${{ vars.IDS_BASE_URL }}
+          ADMIN_BASE_URL: ${{ vars.ADMIN_BASE_URL }}
+          AUTOMATION_TARGET_TIER: ${{ vars.AUTOMATION_TARGET_TIER }}
+          AUTOMATION_FORBIDDEN_TIERS: ${{ vars.AUTOMATION_FORBIDDEN_TIERS }}
+          IDS_ENV_NAME: ${{ vars.IDS_ENV_NAME }}
+          IDS_EXTERNAL_PROVIDER_DISPLAY_NAME: ${{ vars.IDS_EXTERNAL_PROVIDER_DISPLAY_NAME }}
+          AUTOMATION_CAPTURE_TRACES: ${{ inputs.upload_traces }}
+          ADMIN_OIDC_REDIRECT_URI: ${{ vars.ADMIN_OIDC_REDIRECT_URI }}
+          IDS_LOOPBACK_CLIENT_ID: ${{ vars.IDS_LOOPBACK_CLIENT_ID }}
+          IDS_LOOPBACK_REDIRECT_URI: ${{ vars.IDS_LOOPBACK_REDIRECT_URI }}
+          ADMIN_READER_USERNAME: ${{ secrets.ADMIN_READER_USERNAME }}
+          ADMIN_READER_PASSWORD: ${{ secrets.ADMIN_READER_PASSWORD }}
+        run: dotnet test --no-build -c Release --filter 'TestCategory=Deployed&TestCategory=UserToken' --blame-hang-timeout 10m --blame-hang-dump-type none --logger 'trx;LogFileName=IdentityServer.Automation.Api-UserToken.trx' --results-directory TestResults
+
+      - name: Suite AdminRead
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' && steps.build.outcome == 'success' && steps.browsers.outcome != 'failure' && contains(fromJSON(steps.select.outputs.suites), 'AdminRead') }}
+        timeout-minutes: 20
+        shell: bash
+        env:
+          IDS_BASE_URL: ${{ vars.IDS_BASE_URL }}
+          ADMIN_BASE_URL: ${{ vars.ADMIN_BASE_URL }}
+          AUTOMATION_TARGET_TIER: ${{ vars.AUTOMATION_TARGET_TIER }}
+          AUTOMATION_FORBIDDEN_TIERS: ${{ vars.AUTOMATION_FORBIDDEN_TIERS }}
+          IDS_ENV_NAME: ${{ vars.IDS_ENV_NAME }}
+          IDS_EXTERNAL_PROVIDER_DISPLAY_NAME: ${{ vars.IDS_EXTERNAL_PROVIDER_DISPLAY_NAME }}
+          AUTOMATION_CAPTURE_TRACES: ${{ inputs.upload_traces }}
+          ADMIN_OIDC_REDIRECT_URI: ${{ vars.ADMIN_OIDC_REDIRECT_URI }}
+          IDS_M2M_CLIENT_ID: ${{ vars.IDS_M2M_CLIENT_ID }}
+          ADMIN_READER_USERNAME: ${{ secrets.ADMIN_READER_USERNAME }}
+          ADMIN_READER_PASSWORD: ${{ secrets.ADMIN_READER_PASSWORD }}
+          IDS_M2M_CLIENT_SECRET: ${{ secrets.IDS_M2M_CLIENT_SECRET }}
+        run: dotnet test --no-build -c Release --filter 'TestCategory=Deployed&TestCategory=AdminRead' --blame-hang-timeout 10m --blame-hang-dump-type none --logger 'trx;LogFileName=IdentityServer.Automation.Api-AdminRead.trx' --results-directory TestResults
+
+      - name: Suite AdminWrite
+        if: ${{ !cancelled() && steps.preflight.outcome == 'success' && steps.build.outcome == 'success' && steps.browsers.outcome != 'failure' && contains(fromJSON(steps.select.outputs.suites), 'AdminWrite') }}
+        timeout-minutes: 75
+        shell: bash
+        env:
+          IDS_BASE_URL: ${{ vars.IDS_BASE_URL }}
+          ADMIN_BASE_URL: ${{ vars.ADMIN_BASE_URL }}
+          AUTOMATION_TARGET_TIER: ${{ vars.AUTOMATION_TARGET_TIER }}
+          AUTOMATION_FORBIDDEN_TIERS: ${{ vars.AUTOMATION_FORBIDDEN_TIERS }}
+          IDS_ENV_NAME: ${{ vars.IDS_ENV_NAME }}
+          IDS_EXTERNAL_PROVIDER_DISPLAY_NAME: ${{ vars.IDS_EXTERNAL_PROVIDER_DISPLAY_NAME }}
+          AUTOMATION_CAPTURE_TRACES: ${{ inputs.upload_traces }}
+          ADMIN_OIDC_REDIRECT_URI: ${{ vars.ADMIN_OIDC_REDIRECT_URI }}
+          TEST_SYSTEM_PERMISSION_ENV_ID: ${{ vars.TEST_SYSTEM_PERMISSION_ENV_ID }}
+          AUTOMATION_DATA_PREFIX: ${{ vars.AUTOMATION_DATA_PREFIX }}
+          AUTOMATION_ALLOW_MUTATION: ${{ inputs.allow_mutation }}
+          IDS_M2M_CLIENT_ID: ${{ vars.IDS_M2M_CLIENT_ID }}
+          AUTOMATION_ALLOW_SWEEP: ${{ vars.AUTOMATION_ALLOW_SWEEP }}
+          CONFIG_PROPAGATION_MAX_SECONDS: ${{ vars.CONFIG_PROPAGATION_MAX_SECONDS }}
+          ADMIN_SECRET_MAX_VALIDITY_YEARS: ${{ vars.ADMIN_SECRET_MAX_VALIDITY_YEARS }}
+          ADMIN_READER_USERNAME: ${{ secrets.ADMIN_READER_USERNAME }}
+          ADMIN_READER_PASSWORD: ${{ secrets.ADMIN_READER_PASSWORD }}
+          ADMIN_WRITER_USERNAME: ${{ secrets.ADMIN_WRITER_USERNAME }}
+          ADMIN_WRITER_PASSWORD: ${{ secrets.ADMIN_WRITER_PASSWORD }}
+          ADMIN_ADMIN_USERNAME: ${{ secrets.ADMIN_ADMIN_USERNAME }}
+          ADMIN_ADMIN_PASSWORD: ${{ secrets.ADMIN_ADMIN_PASSWORD }}
+          IDS_M2M_CLIENT_SECRET: ${{ secrets.IDS_M2M_CLIENT_SECRET }}
+        run: dotnet test --no-build -c Release --filter 'TestCategory=Deployed&TestCategory=AdminWrite' --blame-hang-timeout 20m --blame-hang-dump-type none --logger 'trx;LogFileName=IdentityServer.Automation.Api-AdminWrite.trx' --results-directory TestResults
+
+      - name: Summary
+        if: ${{ always() && steps.checkout.outcome == 'success' }}
+        shell: pwsh
+        env:
+          SELECTION: ${{ inputs.suite }}
+          SUITES: ${{ steps.select.outputs.suites }}
+        run: |
+          New-Item -ItemType Directory -Force -Path TestResults | Out-Null
+          $root = (Get-Location).Path
+          $selected = @()
+          if (-not [string]::IsNullOrWhiteSpace($env:SUITES)) { $selected = @($env:SUITES | ConvertFrom-Json) }
+          $sequences = @(Get-ChildItem -Path TestResults -Recurse -File -Filter 'Sequence_*.xml' -ErrorAction SilentlyContinue)
+          $prereqFiles = @(Get-ChildItem -Path TestResults -Recurse -File -Filter 'missing-prerequisites.json' -ErrorAction SilentlyContinue)
+          $rows = [System.Collections.Generic.List[object]]::new()
+          $allMissing = [System.Collections.Generic.List[string]]::new()
+          foreach ($suite in $selected) {
+            $trx = 'TestResults/IdentityServer.Automation.Api-' + $suite + '.trx'
+            $row = [ordered]@{ suite = $suite; trx = $trx; trxPresent = $false; outcome = 'no trx'; discovered = 0; executed = 0; passed = 0; failed = 0; notExecuted = 0; hang = $false; missingPrerequisites = @() }
+            if (Test-Path -LiteralPath $trx) {
+              [xml]$doc = Get-Content -Raw -LiteralPath $trx
+              $resultSummary = $doc.TestRun.ResultSummary
+              $counters = $resultSummary.Counters
+              $row.trxPresent = $true
+              $row.outcome = [string]$resultSummary.outcome
+              $row.discovered = [int]$counters.total
+              $row.executed = [int]$counters.executed
+              $row.passed = [int]$counters.passed
+              $row.failed = [int]$counters.failed + [int]$counters.error + [int]$counters.timeout + [int]$counters.aborted
+              $row.notExecuted = [int]$counters.notExecuted
+              $attachments = @($doc.SelectNodes('//*[local-name()=''A'']') | Where-Object { [IO.Path]::GetFileName($_.GetAttribute('href').Replace([char]92, [char]47)) -like 'Sequence_*.xml' })
+              $row.hang = $attachments.Count -gt 0
+            } else {
+              $row.hang = $sequences.Count -gt 0
+            }
+            $prereq = @($prereqFiles | Where-Object { $_.Directory.Name -ceq ('_suite-' + $suite) }) | Select-Object -First 1
+            if ($null -ne $prereq) {
+              try {
+                $codes = [string[]]@((Get-Content -Raw -LiteralPath $prereq.FullName | ConvertFrom-Json).codes)
+                $row.missingPrerequisites = $codes
+                foreach ($code in $codes) { $allMissing.Add($suite + ': ' + $code) }
+              } catch {
+                $allMissing.Add($suite + ': missing-prerequisites.json unreadable')
+              }
+            }
+            $rows.Add($row)
+          }
+          $totals = [ordered]@{ discovered = 0; executed = 0; passed = 0; failed = 0; notExecuted = 0 }
+          foreach ($row in $rows) {
+            foreach ($key in @($totals.Keys)) { $totals[$key] += $row[$key] }
+          }
+          $blame = @($sequences | ForEach-Object { [IO.Path]::GetRelativePath($root, $_.FullName) })
+          $summary = [ordered]@{
+            selection = $env:SELECTION
+            suites = $rows
+            discovered = $totals.discovered
+            executed = $totals.executed
+            passed = $totals.passed
+            failed = $totals.failed
+            notExecuted = $totals.notExecuted
+            hang = @($rows | Where-Object { $_.hang }).Count -gt 0
+            missingPrerequisites = $allMissing
+            blameSequenceFiles = $blame
+            measuredCoverage = 'unavailable'
+          }
+          $summary | ConvertTo-Json -Depth 6 | Set-Content -Path TestResults/summary.json -Encoding utf8
+          $lines = [System.Collections.Generic.List[string]]::new()
+          $lines.Add('### automation-api deployed run')
+          $lines.Add('')
+          $lines.Add('Selection: ' + $env:SELECTION + '. Measured coverage: unavailable.')
+          $lines.Add('')
+          if ($rows.Count -eq 0) {
+            $lines.Add('No suite ran. See the select and preflight steps.')
+          } else {
+            $lines.Add('| Suite | Outcome | Discovered | Executed | Passed | Failed | Not executed | Hang | Missing prerequisites |')
+            $lines.Add('|---|---|---|---|---|---|---|---|---|')
+            foreach ($row in $rows) {
+              $lines.Add(('| {0} | {1} | {2} | {3} | {4} | {5} | {6} | {7} | {8} |' -f $row.suite, $row.outcome, $row.discovered, $row.executed, $row.passed, $row.failed, $row.notExecuted, $row.hang, (@($row.missingPrerequisites) -join ', ')))
+            }
+          }
+          if (-not [string]::IsNullOrEmpty($env:GITHUB_STEP_SUMMARY)) {
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $lines -Encoding utf8
+          }
+          Get-Content -Raw -Path TestResults/summary.json
+
+      - name: Upload deployed results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-deployed
+          path: |
+            automation/IdentityServer.Automation.Api/TestResults/
+            !automation/IdentityServer.Automation.Api/TestResults/**/trace.zip
+            !automation/IdentityServer.Automation.Api/TestResults/**/*.dmp
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Upload traces (private repositories only)
+        if: ${{ always() && inputs.upload_traces && github.event.repository.private }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-traces
+          path: automation/IdentityServer.Automation.Api/TestResults/**/trace.zip
+          retention-days: 3
+          if-no-files-found: ignore

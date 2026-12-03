@@ -1,0 +1,14 @@
+<Project>
+  <!--
+    MSBuild imports the nearest Directory.Packages.props found walking up from the project.
+    Without this file the product's root Directory.Packages.props would be imported, enabling
+    central package management and its PackageVersion pins for this automation project.
+    This file stops that lookup and opts out so the project declares the exact versions of its
+    recorded toolchain (nuget-nunit-4-on-vstest-with-microsoft-playwright-net) in its own csproj.
+    Intentionally contains no PackageVersion items and does not import the parent file.
+  -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>false</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+</Project>

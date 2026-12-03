@@ -1,0 +1,3 @@
+<Project>
+  <!-- Stop-search guard: MSBuild stops looking in parent directories here, so repository-level build properties never apply to this automation project. -->
+</Project>

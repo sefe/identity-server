@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "target": {
+    "repository_path": "..",
+    "branch": "main"
+  },
+  "framework": {
+    "path": "foundry",
+    "project_config_path": ".foundry/project.json",
+    "policy_path": "foundry/policies/bootstrap-policy.yaml",
+    "bootstrap_workflow_path": "foundry/workflows/bootstrap-automation.yaml"
+  },
+  "installation": {
+    "managed_root": ".foundry",
+    "artifacts_root": ".qa-foundry-artifacts/bootstrap",
+    "run_analysis": true
+  },
+  "pipelines": [
+    {
+      "key": "sdlc-router",
+      "name": "Foundry Router",
+      "yaml_path": ".github/workflows/foundry-router.yml",
+      "template_path": "bootstrap/github/sdlc-router.yml.template",
+      "enabled": true,
+      "smoke": false
+    },
+    {
+      "key": "failed-build-triage",
+      "name": "Foundry Failure Triage",
+      "yaml_path": ".github/workflows/foundry-triage.yml",
+      "template_path": "bootstrap/github/failed-build-triage.yml.template",
+      "enabled": true,
+      "smoke": false
+    },
+    {
+      "key": "finalize",
+      "name": "Foundry Finalize",
+      "yaml_path": ".github/workflows/foundry-finalize.yml",
+      "template_path": "bootstrap/github/finalize.yml.template",
+      "enabled": true,
+      "smoke": false
+    }
+  ],
+  "agent_pipelines": {
+    "register_from_change_set": true,
+    "path_prefix": ".github/workflows",
+    "name_prefix": "Automation - ",
+    "require_at_least": 2
+  },
+  "provider": "github",
+  "github": {
+    "repository": "sefe/identity-server",
+    "auth_env": "FOUNDRY_GITHUB_TOKEN",
+    "dry_run": false,
+    "runtime_repository": "sefe/identity-server",
+    "runtime_ref": "97bcbcd14ee419a2701ee71ef46807929bf276a3"
+  }
+}
