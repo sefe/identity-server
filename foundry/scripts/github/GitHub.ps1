@@ -42,7 +42,12 @@ function Get-FoundryGitHubDeliveryState {
     $ref = Invoke-FoundryGitHub -Context $Context -Path "git/ref/heads/$encoded" -AllowNotFound
     $head = [Uri]::EscapeDataString(($Context.repository.Split('/')[0] + ':' + $Branch))
     $baseQuery = [Uri]::EscapeDataString($Base)
-    $prs = @(Invoke-FoundryGitHub -Context $Context -Path "pulls?state=all&head=$head&base=$baseQuery&per_page=100")
+    # REST emits a JSON array as one pipeline object. Wrapping the invocation
+    # directly in @() nests that array: [] becomes one item without a head,
+    # and several PRs are filtered as a single item. Capture the response first
+    # so @() normalizes the array itself, not the command's output stream.
+    $response = Invoke-FoundryGitHub -Context $Context -Path "pulls?state=all&head=$head&base=$baseQuery&per_page=100"
+    $prs = @($response)
     $existing = @($prs | Where-Object { $_.head.ref -ceq $Branch -and $_.base.ref -ceq $Base } | Sort-Object number)
     return [pscustomobject]@{
         branchExists=($null -ne $ref); tip=$(if ($null -ne $ref) {[string]$ref.object.sha} else {''})
